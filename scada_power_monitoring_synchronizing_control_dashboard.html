@@ -1,0 +1,2273 @@
+<!DOCTYPE html>
+<html lang="id" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SCADA Power Monitoring & DSE8610 MKII Synchronizing Control</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- FontAwesome -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <!-- Chart.js & MQTT.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    body {
+      background-color: #0b1120;
+      color: #f1f5f9;
+      font-family: 'Inter', system-ui, sans-serif;
+      overflow-x: hidden;
+    }
+
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Animasi Aliran Daya Listrik pada Single Line Diagram */
+    @keyframes powerFlow {
+      to {
+        stroke-dashoffset: -24;
+      }
+    }
+
+    .flow-pln {
+      stroke: #06b6d4;
+      stroke-width: 3.5;
+      stroke-dasharray: 6 6;
+      animation: powerFlow 0.7s linear infinite;
+    }
+
+    .flow-genset {
+      stroke: #10b981;
+      stroke-width: 3.5;
+      stroke-dasharray: 6 6;
+      animation: powerFlow 0.7s linear infinite;
+    }
+
+    .flow-dead {
+      stroke: #334155;
+      stroke-width: 2.5;
+      stroke-dasharray: none;
+    }
+
+    @keyframes pulseGlowGreen {
+      0%, 100% { filter: drop-shadow(0 0 4px rgba(16, 185, 129, 0.5)); }
+      50% { filter: drop-shadow(0 0 12px rgba(16, 185, 129, 0.95)); }
+    }
+
+    .sync-glow {
+      animation: pulseGlowGreen 1.5s ease-in-out infinite;
+    }
+
+    /* Efek Lampu LED Modul DSE8610 MKII */
+    .dse-led {
+      width: 10px;
+      height: 10px;
+      border-radius: 9999px;
+      background-color: #1e293b;
+      border: 1px solid #334155;
+      transition: all 0.2s ease;
+    }
+    .dse-led.red-on {
+      background-color: #ef4444;
+      box-shadow: 0 0 8px #ef4444;
+      border-color: #fca5a5;
+    }
+    .dse-led.green-on {
+      background-color: #10b981;
+      box-shadow: 0 0 8px #10b981;
+      border-color: #6ee7b7;
+    }
+    .dse-led.amber-on {
+      background-color: #f59e0b;
+      box-shadow: 0 0 8px #f59e0b;
+      border-color: #fcd34d;
+    }
+
+    /* Tombol Fisik Virtual DSE8610 */
+    .dse-btn {
+      transition: transform 0.08s ease, box-shadow 0.15s ease;
+    }
+    .dse-btn:active {
+      transform: scale(0.96);
+    }
+
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0b1120;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col selection:bg-cyan-500/30 selection:text-cyan-200">
+
+  <!-- ========================================================================
+       1. HALAMAN AUTENTIKASI (LOGIN & PENDAFTARAN ANGGOTA BARU)
+       ======================================================================== -->
+  <div id="auth-screen" class="min-h-screen flex items-center justify-center p-4 bg-[#0b1120] relative">
+    <div class="absolute inset-0 bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:24px_24px] opacity-40 pointer-events-none"></div>
+
+    <div class="w-full max-w-md bg-[#111827] border border-[#1e293b] rounded-2xl p-6 sm:p-8 shadow-2xl relative z-10">
+      <div class="flex items-center gap-3 mb-6">
+        <div class="w-12 h-12 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 text-xl">
+          <i class="fa-solid fa-bolt"></i>
+        </div>
+        <div>
+          <h1 class="text-lg font-bold text-white tracking-tight">SCADA POWER CONTROL</h1>
+          <p class="text-xs text-slate-400">Monitoring PLN &amp; 2x DSE8610 MKII Synchronizing</p>
+        </div>
+      </div>
+
+      <!-- Tab Login / Pendaftaran Anggota -->
+      <div class="grid grid-cols-2 gap-1 p-1 bg-[#0b1120] border border-[#1e293b] rounded-xl mb-6">
+        <button type="button" id="tab-btn-login" onclick="switchAuthTab('login')" class="py-2 text-xs font-semibold rounded-lg bg-cyan-600 text-white transition">
+          <i class="fa-solid fa-right-to-bracket mr-1"></i> Masuk Sistem
+        </button>
+        <button type="button" id="tab-btn-register" onclick="switchAuthTab('register')" class="py-2 text-xs font-semibold rounded-lg text-slate-400 hover:text-white transition">
+          <i class="fa-solid fa-user-plus mr-1"></i> Daftar Anggota
+        </button>
+      </div>
+
+      <!-- FORM LOGIN -->
+      <form id="form-login" class="space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-1.5">Username</label>
+          <div class="relative">
+            <i class="fa-solid fa-user text-slate-500 text-xs absolute left-3.5 top-3.5"></i>
+            <input type="text" id="login-user" required placeholder="Masukkan username"
+              class="w-full pl-10 pr-3.5 py-2.5 bg-[#0b1120] border border-[#1e293b] rounded-xl text-sm text-white focus:outline-none focus:border-cyan-500" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-1.5">Password</label>
+          <div class="relative">
+            <i class="fa-solid fa-lock text-slate-500 text-xs absolute left-3.5 top-3.5"></i>
+            <input type="password" id="login-pass" required placeholder="Masukkan password"
+              class="w-full pl-10 pr-3.5 py-2.5 bg-[#0b1120] border border-[#1e293b] rounded-xl text-sm text-white focus:outline-none focus:border-cyan-500" />
+          </div>
+        </div>
+
+        <div id="login-msg" class="hidden text-xs p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400"></div>
+
+        <button type="submit" class="w-full py-2.5 px-4 bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-sm rounded-xl transition flex items-center justify-center gap-2">
+          <i class="fa-solid fa-arrow-right-to-bracket"></i>
+          <span>Masuk ke Control Room</span>
+        </button>
+
+        <!-- Akun Demo -->
+        <div class="pt-4 border-t border-[#1e293b]">
+          <p class="text-[11px] text-slate-400 mb-2 font-medium">Akun Default Pengujian (Klik untuk isi otomatis):</p>
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" onclick="fillDemoLogin('admin', 'admin123')"
+              class="text-left p-2.5 rounded-xl bg-[#0b1120] hover:bg-slate-800/80 border border-[#1e293b] transition">
+              <div class="text-xs font-bold text-amber-400 flex items-center gap-1.5">
+                <i class="fa-solid fa-shield-halved"></i> Admin
+              </div>
+              <div class="text-[11px] text-slate-400 font-mono mt-0.5">admin / admin123</div>
+            </button>
+            <button type="button" onclick="fillDemoLogin('operator', 'user123')"
+              class="text-left p-2.5 rounded-xl bg-[#0b1120] hover:bg-slate-800/80 border border-[#1e293b] transition">
+              <div class="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
+                <i class="fa-solid fa-user-gear"></i> Anggota
+              </div>
+              <div class="text-[11px] text-slate-400 font-mono mt-0.5">operator / user123</div>
+            </button>
+          </div>
+        </div>
+      </form>
+
+      <!-- FORM PENDAFTARAN ANGGOTA BARU -->
+      <form id="form-register" class="space-y-4 hidden">
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-1.5">Nama Lengkap Anggota / Operator</label>
+          <input type="text" id="reg-fullname" required placeholder="Contoh: Ahmad Fauzi"
+            class="w-full px-3.5 py-2.5 bg-[#0b1120] border border-[#1e293b] rounded-xl text-sm text-white focus:outline-none focus:border-emerald-500" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-1.5">Username Baru</label>
+          <input type="text" id="reg-user" required placeholder="Tanpa spasi, cth: ahmad_op"
+            class="w-full px-3.5 py-2.5 bg-[#0b1120] border border-[#1e293b] rounded-xl text-sm text-white focus:outline-none focus:border-emerald-500" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-1.5">Password Baru</label>
+          <input type="password" id="reg-pass" required minlength="4" placeholder="Minimal 4 karakter"
+            class="w-full px-3.5 py-2.5 bg-[#0b1120] border border-[#1e293b] rounded-xl text-sm text-white focus:outline-none focus:border-emerald-500" />
+        </div>
+        <div class="p-2.5 rounded-xl bg-slate-800/50 border border-[#1e293b] text-[11px] text-slate-400 flex items-start gap-2">
+          <i class="fa-solid fa-circle-info text-cyan-400 mt-0.5"></i>
+          <span>Akun baru terdaftar sebagai <strong>ANGGOTA / OPERATOR</strong> (Akses Overview, Kontrol Modul DSE8610, Event Log, dan Ekspor CSV).</span>
+        </div>
+
+        <div id="reg-msg" class="hidden text-xs p-2.5 rounded-lg"></div>
+
+        <button type="submit" class="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm rounded-xl transition flex items-center justify-center gap-2">
+          <i class="fa-solid fa-user-check"></i>
+          <span>Daftarkan Anggota Baru</span>
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       2. APLIKASI UTAMA SCADA DASHBOARD
+       ======================================================================== -->
+  <div id="dashboard-app" class="hidden flex-1 flex flex-col">
+
+    <!-- TOP HEADER -->
+    <header class="bg-[#111827] border-b border-[#1e293b] sticky top-0 z-30">
+      <div class="max-w-[1480px] mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <!-- Logo & Judul -->
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+            <i class="fa-solid fa-industry text-lg"></i>
+          </div>
+          <div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <h1 class="text-base sm:text-lg font-bold text-white tracking-tight">SCADA POWER &amp; DSE8610 MKII CONTROL</h1>
+              <span id="header-bus-badge" class="px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
+                BUSBAR: PLN MAINS
+              </span>
+            </div>
+            <p class="text-xs text-slate-400">1x PLN Grid (PM5350) &amp; 2x Genset Synchronizing (Deep Sea DSE8610 MKII)</p>
+          </div>
+        </div>
+
+        <!-- Status Koneksi, Jam & Profil User -->
+        <div class="flex items-center gap-2 sm:gap-3 flex-wrap">
+          <div id="live-clock" class="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0b1120] border border-[#1e293b] text-xs font-mono text-slate-300 tabular-nums">
+            --:--:-- WIB
+          </div>
+
+          <div id="mqtt-badge" class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#0b1120] border border-[#1e293b] text-xs font-medium text-slate-400">
+            <span id="mqtt-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+            <span id="mqtt-status-label">MQTT: Simulasi Lokal</span>
+          </div>
+
+          <div class="flex items-center gap-2 pl-2.5 pr-3 py-1 rounded-xl bg-[#0b1120] border border-[#1e293b]">
+            <div class="w-7 h-7 rounded-lg bg-slate-800 flex items-center justify-center text-slate-300 text-xs">
+              <i class="fa-solid fa-user"></i>
+            </div>
+            <div class="leading-tight">
+              <div id="user-display-name" class="text-xs font-semibold text-white">User</div>
+              <span id="user-role-badge" class="inline-block text-[10px] font-bold px-1.5 rounded bg-amber-500/20 text-amber-400">
+                ADMIN
+              </span>
+            </div>
+          </div>
+
+          <button type="button" onclick="handleLogout()" title="Keluar dari sistem"
+            class="px-3 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 text-xs font-semibold flex items-center gap-1.5 transition">
+            <i class="fa-solid fa-right-from-bracket"></i>
+            <span class="hidden sm:inline">Keluar</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- NAVIGATION TABS -->
+      <nav class="max-w-[1480px] mx-auto px-4 flex items-center gap-1 overflow-x-auto border-t border-[#1e293b]">
+        <button type="button" data-tab="overview" onclick="switchMainTab('overview')"
+          class="main-nav-tab active flex items-center gap-2 px-4 py-3 text-xs font-semibold border-b-2 border-cyan-400 text-cyan-400 whitespace-nowrap transition">
+          <i class="fa-solid fa-gauge-high"></i>
+          <span>Overview, SLD &amp; Kontrol DSE8610</span>
+        </button>
+
+        <button type="button" data-tab="eventlog" onclick="switchMainTab('eventlog')"
+          class="main-nav-tab flex items-center gap-2 px-4 py-3 text-xs font-semibold border-b-2 border-transparent text-slate-400 hover:text-white whitespace-nowrap transition">
+          <i class="fa-solid fa-list-check"></i>
+          <span>Event Log DSE8610 (Genset 1 &amp; 2)</span>
+          <span id="event-total-badge" class="px-1.5 py-0.5 text-[10px] rounded-full bg-slate-800 text-slate-300 tabular-nums">0</span>
+        </button>
+
+        <button type="button" data-tab="export" onclick="switchMainTab('export')"
+          class="main-nav-tab flex items-center gap-2 px-4 py-3 text-xs font-semibold border-b-2 border-transparent text-slate-400 hover:text-white whitespace-nowrap transition">
+          <i class="fa-solid fa-file-csv"></i>
+          <span>Unduh Data CSV (PLN / Genset)</span>
+        </button>
+
+        <button type="button" id="nav-tab-settings" data-tab="settings" onclick="switchMainTab('settings')"
+          class="main-nav-tab flex items-center gap-2 px-4 py-3 text-xs font-semibold border-b-2 border-transparent text-slate-400 hover:text-white whitespace-nowrap transition">
+          <i id="settings-nav-icon" class="fa-solid fa-sliders"></i>
+          <span>Pengaturan MQTT &amp; Modbus</span>
+          <span id="settings-lock-tag" class="hidden px-1.5 py-0.5 text-[10px] rounded bg-red-500/20 text-red-400 font-bold">ADMIN ONLY</span>
+        </button>
+      </nav>
+    </header>
+
+    <!-- KONTEN UTAMA -->
+    <main class="flex-1 max-w-[1480px] w-full mx-auto px-4 py-5 space-y-6">
+
+      <!-- ==================================================================
+           TAB 1: OVERVIEW, SLD SYNCHRON & PANEL TOMBOL DSE8610 MKII
+           ================================================================== -->
+      <section id="section-overview" class="main-section space-y-6">
+
+        <!-- BARIS 1: SAKLAR SIMULASI PLN MAINS & REMOTE START (LOAD DEMAND) -->
+        <div class="bg-[#111827] border border-[#1e293b] rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h2 class="text-sm font-bold text-white flex items-center gap-2">
+              <i class="fa-solid fa-tower-broadcast text-cyan-400"></i>
+              <span>Simulasi Kondisi Jaringan PLN &amp; Sinyal Remote Start (AMF / Load Demand)</span>
+            </h2>
+            <p class="text-xs text-slate-400 mt-0.5">
+              Uji respons otomatis genset yang berada di mode <strong>AUTO</strong> saat PLN padam atau saat sinyal <strong>Remote Start</strong> aktif.
+            </p>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2.5">
+            <!-- Saklar PLN Mains -->
+            <button type="button" id="btn-sim-pln" onclick="togglePlnMains()"
+              class="px-3.5 py-2 rounded-xl text-xs font-bold border transition flex items-center gap-2 bg-cyan-500/15 border-cyan-500 text-cyan-300">
+              <i class="fa-solid fa-plug-circle-check"></i>
+              <span id="lbl-sim-pln">PLN MAINS: NORMAL (CLOSED)</span>
+            </button>
+
+            <!-- Saklar Remote Start / Load Demand -->
+            <button type="button" id="btn-sim-remote" onclick="toggleRemoteStart()"
+              class="px-3.5 py-2 rounded-xl text-xs font-bold border transition flex items-center gap-2 bg-[#0b1120] border-[#1e293b] text-slate-300 hover:border-emerald-500/50">
+              <i class="fa-solid fa-signal"></i>
+              <span id="lbl-sim-remote">REMOTE START / LOAD DEMAND: OFF</span>
+            </button>
+
+            <!-- Simulasi Alarm pada Genset -->
+            <button type="button" onclick="simulateDseAlarm()"
+              class="px-3.5 py-2 rounded-xl text-xs font-bold border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 transition flex items-center gap-2">
+              <i class="fa-solid fa-triangle-exclamation"></i>
+              <span>Uji Alarm DSE8610</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- BARIS 2: PANEL KONTROL MODUL DSE8610 MKII TERPISAH (GENSET 1 & GENSET 2) -->
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          <!-- MODUL DSE8610 MKII #1 (GENSET 1) -->
+          <div class="bg-[#111827] border border-[#1e293b] rounded-2xl p-5 shadow-lg">
+            <div class="flex items-center justify-between gap-2 pb-3 border-b border-[#1e293b]">
+              <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center font-bold text-xs">
+                  G1
+                </div>
+                <div>
+                  <h3 class="text-sm font-bold text-white">Panel Kontrol DSE8610 MKII — GENSET 1</h3>
+                  <p class="text-[11px] text-slate-400 font-mono">Modbus ID: 01 • Kontrol Mode &amp; Breaker Independen</p>
+                </div>
+              </div>
+              <span id="dse1-mode-badge" class="px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono bg-red-500/15 text-red-400 border border-red-500/30">
+                MODE: STOP
+              </span>
+            </div>
+
+            <!-- Layar LCD Mini + Indikator LED Khas DSE8610 MKII -->
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 my-4">
+              <!-- LCD Status Screen -->
+              <div class="sm:col-span-7 bg-[#061812] border-2 border-[#1e3a2f] rounded-xl p-3 font-mono text-emerald-300 flex flex-col justify-between">
+                <div class="flex justify-between text-[10px] text-emerald-500 border-b border-emerald-900/60 pb-1">
+                  <span>DSE8610 MKII #1</span>
+                  <span id="dse1-lcd-state">STOP / RESET</span>
+                </div>
+                <div class="my-2">
+                  <div id="dse1-lcd-line1" class="text-xs font-bold text-emerald-200">GENSET 1 STANDBY</div>
+                  <div id="dse1-lcd-line2" class="text-[11px] text-emerald-400 mt-0.5">0 RPM • 0.0 V • 0.0 Hz</div>
+                </div>
+                <div class="flex justify-between text-[10px] text-emerald-500 pt-1 border-t border-emerald-900/60">
+                  <span id="dse1-lcd-gcb">GCB 1: OPEN</span>
+                  <span id="dse1-lcd-alarm">ALARM: NONE</span>
+                </div>
+              </div>
+
+              <!-- 6 Indikator LED Status Khas DSE8610 -->
+              <div class="sm:col-span-5 bg-[#0b1120] border border-[#1e293b] rounded-xl p-3 flex flex-col justify-center space-y-2 text-[11px]">
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-400">Stop / Reset Mode</span>
+                  <span id="led-g1-stop" class="dse-led red-on"></span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-400">Manual Mode</span>
+                  <span id="led-g1-manual" class="dse-led"></span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-400">Auto Mode</span>
+                  <span id="led-g1-auto" class="dse-led"></span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-400">Gen Available</span>
+                  <span id="led-g1-avail" class="dse-led"></span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-400">GCB 1 Closed</span>
+                  <span id="led-g1-gcb" class="dse-led"></span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-400">Common Alarm</span>
+                  <span id="led-g1-alarm" class="dse-led"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Baris Tombol Fisik Virtual Khas DSE8610 MKII -->
+            <div class="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-1">
+              <!-- STOP / RESET -->
+              <button type="button" onclick="dseCommand('g1', 'STOP')"
+                class="dse-btn flex flex-col items-center justify-center p-2.5 rounded-xl bg-red-600/20 hover:bg-red-600/30 border border-red-500/50 text-red-300">
+                <i class="fa-solid fa-stop text-sm mb-1"></i>
+                <span class="text-[10px] font-bold">STOP/RESET</span>
+              </button>
+
+              <!-- MANUAL -->
+              <button type="button" onclick="dseCommand('g1', 'MANUAL')"
+                class="dse-btn flex flex-col items-center justify-center p-2.5 rounded-xl bg-slate-700/40 hover:bg-slate-700/60 border border-slate-500/50 text-slate-200">
+                <i class="fa-solid fa-hand text-sm mb-1"></i>
+                <span class="text-[10px] font-bold">MANUAL</span>
+              </button>
+
+              <!-- AUTO -->
+              <button type="button" onclick="dseCommand('g1', 'AUTO')"
+                class="dse-btn flex flex-col items-center justify-center p-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/50 text-emerald-300">
+                <i class="fa-solid fa-rotate text-sm mb-1"></i>
+                <span class="text-[10px] font-bold">AUTO</span>
+              </button>
+
+              <!-- START (I) -->
+              <button type="button" onclick="dseCommand('g1', 'START')"
+                class="dse-btn flex flex-col items-center justify-center p-2.5 rounded-xl bg-green-600/25 hover:bg-green-600/40 border border-green-500/60 text-green-300">
+                <i class="fa-solid fa-play text-sm mb-1"></i>
+                <span class="text-[10px] font-bold">START (I)</span>
+              </button>
+
+              <!-- CLOSE / OPEN GCB -->
+              <button type="button" onclick="dseCommand('g1', 'TOGGLE_GCB')"
+                class="dse-btn flex flex-col items-center justify-center p-2.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/50 text-cyan-300">
+                <i class="fa-solid fa-toggle-on text-sm mb-1"></i>
+                <span class="text-[10px] font-bold">GCB ON/OFF</span>
+              </button>
+
+              <!-- MUTE / LAMP TEST -->
+              <button type="button" onclick="dseCommand('g1', 'MUTE')"
+                class="dse-btn flex flex-col items-center justify-center p-2.5 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/50 text-amber-300">
+                <i class="fa-solid fa-bell-slash text-sm mb-1"></i>
+                <span class="text-[10px] font-bold">MUTE/TEST</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- MODUL DSE8610 MKII #2 (GENSET 2) -->
+          <div class="bg-[#111827] border border-[#1e293b] rounded-2xl p-5 shadow-lg">
+            <div class="flex items-center justify-between gap-2 pb-3 border-b border-[#1e293b]">
+              <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center font-bold text-xs">
+                  G2
+                </div>
+                <div>
+                  <h3 class="text-sm font-bold text-white">Panel Kontrol DSE8610 MKII — GENSET 2</h3>
+                  <p class="text-[11px] text-slate-400 font-mono">Modbus ID: 02 • Kontrol Mode &amp; Breaker Independen</p>
+                </div>
+              </div>
+              <span id="dse2-mode-badge" class="px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono bg-red-500/15 text-red-400 border border-red-500/30">
+                MODE: STOP
+              </span>
+            </div>
+
+            <!-- Layar LCD Mini + Indikator LED Khas DSE8610 MKII -->
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 my-4">
+              <!-- LCD Status Screen -->
+              <div class="sm:col-span-7 bg-[#061812] border-2 border-[#1e3a2f] rounded-xl p-3 font-mono text-emerald-300 flex flex-col justify-between">
+                <div class="flex justify-between text-[10px] text-emerald-500 border-b border-emerald-900/60 pb-1">
+                  <span>DSE8610 MKII #2</span>
+                  <span id="dse2-lcd-state">STOP / RESET</span>
+                </div>
+                <div class="my-2">
+                  <div id="dse2-lcd-line1" class="text-xs font-bold text-emerald-200">GENSET 2 STANDBY</div>
+                  <div id="dse2-lcd-line2" class="text-[11px] text-emerald-400 mt-0.5">0 RPM • 0.0 V • 0.0 Hz</div>
+                </div>
+                <div class="flex justify-between text-[10px] text-emerald-500 pt-1 border-t border-emerald-900/60">
+                  <span id="dse2-lcd-gcb">GCB 2: OPEN</span>
+                  <span id="dse2-lcd-alarm">ALARM: NONE</span>
+                </div>
+              </div>
+
+              <!-- 6 Indikator LED Status Khas DSE8610 -->
+              <div class="sm:col-span-5 bg-[#0b1120] border border-[#1e293b] rounded-xl p-3 flex flex-col justify-center space-y-2 text-[11px]">
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-400">Stop / Reset Mode</span>
+                  <span id="led-g2-stop" class="dse-led red-on"></span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-400">Manual Mode</span>
+                  <span id="led-g2-manual" class="dse-led"></span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-400">Auto Mode</span>
+                  <span id="led-g2-auto" class="dse-led"></span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-400">Gen Available</span>
+                  <span id="led-g2-avail" class="dse-led"></span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-400">GCB 2 Closed</span>
+                  <span id="led-g2-gcb" class="dse-led"></span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span class="text-slate-400">Common Alarm</span>
+                  <span id="led-g2-alarm" class="dse-led"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Baris Tombol Fisik Virtual Khas DSE8610 MKII -->
+            <div class="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-1">
+              <!-- STOP / RESET -->
+              <button type="button" onclick="dseCommand('g2', 'STOP')"
+                class="dse-btn flex flex-col items-center justify-center p-2.5 rounded-xl bg-red-600/20 hover:bg-red-600/30 border border-red-500/50 text-red-300">
+                <i class="fa-solid fa-stop text-sm mb-1"></i>
+                <span class="text-[10px] font-bold">STOP/RESET</span>
+              </button>
+
+              <!-- MANUAL -->
+              <button type="button" onclick="dseCommand('g2', 'MANUAL')"
+                class="dse-btn flex flex-col items-center justify-center p-2.5 rounded-xl bg-slate-700/40 hover:bg-slate-700/60 border border-slate-500/50 text-slate-200">
+                <i class="fa-solid fa-hand text-sm mb-1"></i>
+                <span class="text-[10px] font-bold">MANUAL</span>
+              </button>
+
+              <!-- AUTO -->
+              <button type="button" onclick="dseCommand('g2', 'AUTO')"
+                class="dse-btn flex flex-col items-center justify-center p-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/50 text-emerald-300">
+                <i class="fa-solid fa-rotate text-sm mb-1"></i>
+                <span class="text-[10px] font-bold">AUTO</span>
+              </button>
+
+              <!-- START (I) -->
+              <button type="button" onclick="dseCommand('g2', 'START')"
+                class="dse-btn flex flex-col items-center justify-center p-2.5 rounded-xl bg-green-600/25 hover:bg-green-600/40 border border-green-500/60 text-green-300">
+                <i class="fa-solid fa-play text-sm mb-1"></i>
+                <span class="text-[10px] font-bold">START (I)</span>
+              </button>
+
+              <!-- CLOSE / OPEN GCB -->
+              <button type="button" onclick="dseCommand('g2', 'TOGGLE_GCB')"
+                class="dse-btn flex flex-col items-center justify-center p-2.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/50 text-cyan-300">
+                <i class="fa-solid fa-toggle-on text-sm mb-1"></i>
+                <span class="text-[10px] font-bold">GCB ON/OFF</span>
+              </button>
+
+              <!-- MUTE / LAMP TEST -->
+              <button type="button" onclick="dseCommand('g2', 'MUTE')"
+                class="dse-btn flex flex-col items-center justify-center p-2.5 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/50 text-amber-300">
+                <i class="fa-solid fa-bell-slash text-sm mb-1"></i>
+                <span class="text-[10px] font-bold">MUTE/TEST</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- BARIS 3: SINGLE LINE DIAGRAM (SLD) + SYNCHROSCOPE KHUSUS GENSET-TO-GENSET -->
+        <div class="grid grid-cols-1 xl:grid-cols-3 gap-6">
+          <!-- SLD INTERAKTIF (2 Kolom) -->
+          <div class="xl:col-span-2 bg-[#111827] border border-[#1e293b] rounded-2xl p-5 flex flex-col justify-between">
+            <div class="flex items-center justify-between gap-2 mb-3 flex-wrap">
+              <div class="flex items-center gap-2">
+                <i class="fa-solid fa-diagram-project text-cyan-400"></i>
+                <h3 class="text-sm font-bold text-white">Single Line Diagram (SLD) — Interlock PLN &amp; Synchronizing 2 Genset</h3>
+              </div>
+              <span id="sld-busbar-status" class="text-xs font-mono font-semibold text-cyan-400">BUSBAR: 400V / 50.0Hz (PLN)</span>
+            </div>
+
+            <div class="w-full overflow-x-auto bg-[#0b1120] border border-[#1e293b] rounded-xl p-3">
+              <svg viewBox="0 0 820 350" class="w-full min-w-[640px] h-auto select-none">
+                <!-- SUMBER 1: PLN -->
+                <g>
+                  <rect x="45" y="18" width="180" height="66" rx="10" fill="#111827" stroke="#06b6d4" stroke-width="2" id="sld-box-pln" />
+                  <text x="135" y="42" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">PLN MAINS (PM5350)</text>
+                  <text x="135" y="61" text-anchor="middle" fill="#06b6d4" font-size="11" font-family="JetBrains Mono" font-weight="600" id="sld-txt-pln">ONLINE • 400V • 145.0 kW</text>
+                  <text x="135" y="76" text-anchor="middle" fill="#64748b" font-size="9">INTERLOCK: NON-PARALLEL</text>
+                </g>
+
+                <!-- SUMBER 2: GENSET 1 -->
+                <g>
+                  <rect x="320" y="18" width="180" height="66" rx="10" fill="#111827" stroke="#334155" stroke-width="2" id="sld-box-g1" />
+                  <text x="410" y="42" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">GENSET 1 (DSE8610 #1)</text>
+                  <text x="410" y="61" text-anchor="middle" fill="#64748b" font-size="11" font-family="JetBrains Mono" font-weight="600" id="sld-txt-g1">TIDAK TERHUBUNG</text>
+                  <text x="410" y="76" text-anchor="middle" fill="#64748b" font-size="9" id="sld-sub-g1">MODE: STOP</text>
+                </g>
+
+                <!-- SUMBER 3: GENSET 2 -->
+                <g>
+                  <rect x="595" y="18" width="180" height="66" rx="10" fill="#111827" stroke="#334155" stroke-width="2" id="sld-box-g2" />
+                  <text x="685" y="42" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700">GENSET 2 (DSE8610 #2)</text>
+                  <text x="685" y="61" text-anchor="middle" fill="#64748b" font-size="11" font-family="JetBrains Mono" font-weight="600" id="sld-txt-g2">TIDAK TERHUBUNG</text>
+                  <text x="685" y="76" text-anchor="middle" fill="#64748b" font-size="9" id="sld-sub-g2">MODE: STOP</text>
+                </g>
+
+                <!-- JALUR ATAS (SUMBER KE BREAKER) -->
+                <line id="line-pln-top" x1="135" y1="84" x2="135" y2="132" class="flow-pln" />
+                <line id="line-g1-top" x1="410" y1="84" x2="410" y2="132" class="flow-dead" />
+                <line id="line-g2-top" x1="685" y1="84" x2="685" y2="132" class="flow-dead" />
+
+                <!-- BREAKER PLN (MCB / ACB PLN) -->
+                <rect x="113" y="132" width="44" height="40" rx="6" fill="#161f33" stroke="#334155" stroke-width="1.5" />
+                <line id="blade-pln" x1="135" y1="166" x2="135" y2="138" stroke="#06b6d4" stroke-width="4" stroke-linecap="round" />
+                <text id="lbl-cb-pln" x="166" y="150" fill="#06b6d4" font-size="10" font-weight="700">MCB PLN</text>
+                <text id="lbl-cb-pln-st" x="166" y="163" fill="#06b6d4" font-size="10" font-family="JetBrains Mono">CLOSED</text>
+
+                <!-- BREAKER GENSET 1 (GCB 1) -->
+                <rect x="388" y="132" width="44" height="40" rx="6" fill="#161f33" stroke="#334155" stroke-width="1.5" />
+                <line id="blade-g1" x1="410" y1="166" x2="394" y2="140" stroke="#ef4444" stroke-width="4" stroke-linecap="round" />
+                <text id="lbl-cb-g1" x="441" y="150" fill="#94a3b8" font-size="10" font-weight="700">GCB 1</text>
+                <text id="lbl-cb-g1-st" x="441" y="163" fill="#ef4444" font-size="10" font-family="JetBrains Mono">OPEN</text>
+
+                <!-- BREAKER GENSET 2 (GCB 2) -->
+                <rect x="663" y="132" width="44" height="40" rx="6" fill="#161f33" stroke="#334155" stroke-width="1.5" />
+                <line id="blade-g2" x1="685" y1="166" x2="669" y2="140" stroke="#ef4444" stroke-width="4" stroke-linecap="round" />
+                <text id="lbl-cb-g2" x="716" y="150" fill="#94a3b8" font-size="10" font-weight="700">GCB 2</text>
+                <text id="lbl-cb-g2-st" x="716" y="163" fill="#ef4444" font-size="10" font-family="JetBrains Mono">OPEN</text>
+
+                <!-- JEMBATAN SYNCHRON KHUSUS GENSET 1 <-> GENSET 2 -->
+                <g id="sld-sync-bridge" opacity="0.3">
+                  <line x1="410" y1="108" x2="685" y2="108" stroke="#10b981" stroke-width="2" stroke-dasharray="4 4" />
+                  <rect x="485" y="96" width="124" height="22" rx="11" fill="#064e3b" stroke="#10b981" stroke-width="1.5" />
+                  <text id="sld-sync-bridge-txt" x="547" y="110" text-anchor="middle" fill="#6ee7b7" font-size="9" font-weight="700">SYNC BUS: STANDBY</text>
+                </g>
+
+                <!-- JALUR BAWAH (BREAKER KE MAIN BUSBAR) -->
+                <line id="line-pln-bot" x1="135" y1="172" x2="135" y2="236" class="flow-pln" />
+                <line id="line-g1-bot" x1="410" y1="172" x2="410" y2="236" class="flow-dead" />
+                <line id="line-g2-bot" x1="685" y1="172" x2="685" y2="236" class="flow-dead" />
+
+                <!-- MAIN BUSBAR -->
+                <line id="sld-main-busbar" x1="65" y1="236" x2="755" y2="236" stroke="#06b6d4" stroke-width="7" stroke-linecap="round" />
+                <text x="70" y="224" fill="#94a3b8" font-size="10.5" font-weight="700" letter-spacing="0.5">MAIN DISTRIBUTION BUSBAR (400V AC / 50Hz)</text>
+
+                <!-- JALUR BUSBAR KE BEBAN (LOAD) -->
+                <line id="line-load" x1="410" y1="236" x2="410" y2="284" class="flow-pln" />
+                <rect x="295" y="284" width="230" height="48" rx="10" fill="#161f33" stroke="#06b6d4" stroke-width="1.5" id="sld-load-box" />
+                <text id="sld-load-txt" x="410" y="313" text-anchor="middle" fill="#f8fafc" font-size="12.5" font-weight="700" font-family="JetBrains Mono">BEBAN PLANT: 145.0 kW</text>
+              </svg>
+            </div>
+          </div>
+
+          <!-- PANEL MODUL SYNCHROSCOPE (KHUSUS GENSET 1 <-> GENSET 2) -->
+          <div class="bg-[#111827] border border-[#1e293b] rounded-2xl p-5 flex flex-col justify-between">
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <div class="flex items-center gap-2">
+                  <i class="fa-solid fa-compass text-emerald-400"></i>
+                  <h3 class="text-sm font-bold text-white">Synchroscope DSE8610</h3>
+                </div>
+                <span id="sync-pill-status" class="px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-slate-800 text-slate-400">
+                  NON-AKTIF
+                </span>
+              </div>
+              <p class="text-[11px] text-slate-400">Hanya aktif untuk sinkronisasi paralel <strong>Genset 1 &amp; Genset 2</strong>.</p>
+            </div>
+
+            <!-- SVG Synchroscope Dial -->
+            <div class="my-3 flex flex-col items-center justify-center">
+              <svg viewBox="0 0 200 200" class="w-44 h-44">
+                <circle cx="100" cy="100" r="86" fill="#0b1120" stroke="#1e293b" stroke-width="3" />
+                <circle cx="100" cy="100" r="74" fill="none" stroke="#334155" stroke-width="1" stroke-dasharray="2 6" />
+                <!-- Zona Hijau 0 Derajat (In-Sync Window) -->
+                <path d="M 85 16 A 86 86 0 0 1 115 16" fill="none" stroke="#10b981" stroke-width="8" stroke-linecap="round" />
+                <text x="100" y="33" text-anchor="middle" fill="#10b981" font-size="10" font-weight="800">0° SYNC</text>
+                <text x="32" y="103" text-anchor="middle" fill="#64748b" font-size="9" font-weight="600">SLOW</text>
+                <text x="168" y="103" text-anchor="middle" fill="#64748b" font-size="9" font-weight="600">FAST</text>
+                <text x="100" y="176" text-anchor="middle" fill="#64748b" font-size="9" font-weight="600">180°</text>
+
+                <!-- Jarum Synchroscope -->
+                <g id="sync-needle-group" transform="rotate(135 100 100)" style="transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);">
+                  <line x1="100" y1="100" x2="100" y2="24" stroke="#64748b" stroke-width="3.5" stroke-linecap="round" id="sync-needle-line" />
+                  <circle cx="100" cy="24" r="4.5" fill="#64748b" id="sync-needle-tip" />
+                </g>
+                <circle cx="100" cy="100" r="9" fill="#1e293b" stroke="#475569" stroke-width="2" />
+              </svg>
+              <div id="sync-lock-banner" class="mt-1 text-xs font-mono font-semibold text-slate-500 text-center">
+                MENUNGGU GENSET 1 &amp; 2 PARALEL
+              </div>
+            </div>
+
+            <!-- Parameter Delta Synchron -->
+            <div class="grid grid-cols-3 gap-2 p-3 rounded-xl bg-[#0b1120] border border-[#1e293b] text-center">
+              <div>
+                <div class="text-[10px] text-slate-400">Δ Tegangan</div>
+                <div id="sync-delta-v" class="text-xs font-bold font-mono text-slate-500 tabular-nums mt-0.5">-- V</div>
+              </div>
+              <div>
+                <div class="text-[10px] text-slate-400">Δ Frekuensi</div>
+                <div id="sync-delta-f" class="text-xs font-bold font-mono text-slate-500 tabular-nums mt-0.5">-- Hz</div>
+              </div>
+              <div>
+                <div class="text-[10px] text-slate-400">Sudut Fasa</div>
+                <div id="sync-angle-val" class="text-xs font-bold font-mono text-slate-500 tabular-nums mt-0.5">-- °</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- BARIS 4: KARTU OVERVIEW DINAMIS (TERHUBUNG VS TIDAK TERHUBUNG) -->
+        <div>
+          <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
+            <h3 class="text-sm font-bold text-white flex items-center gap-2">
+              <i class="fa-solid fa-server text-cyan-400"></i>
+              <span>Overview Sumber Daya Real-Time (Otomatis Mengikuti Status Breaker Busbar)</span>
+            </h3>
+            <span class="text-xs text-slate-400">Jika unit tidak menyuplai busbar, status overview otomatis <strong class="text-red-400">TIDAK TERHUBUNG</strong></span>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <!-- KARTU OVERVIEW PLN -->
+            <div id="card-ov-pln" class="bg-[#111827] border-2 border-cyan-500/40 rounded-2xl p-5 transition-all">
+              <div class="flex items-center justify-between gap-2 pb-3 border-b border-[#1e293b]">
+                <div class="flex items-center gap-2.5">
+                  <div id="icon-ov-pln" class="w-9 h-9 rounded-xl bg-cyan-500/15 text-cyan-400 flex items-center justify-center">
+                    <i class="fa-solid fa-plug"></i>
+                  </div>
+                  <div>
+                    <h4 class="text-sm font-bold text-white">Sumber PLN (PM5350)</h4>
+                    <p class="text-[11px] text-slate-400">Grid Incoming Utama</p>
+                  </div>
+                </div>
+                <span id="badge-ov-pln" class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
+                  TERHUBUNG / AKTIF
+                </span>
+              </div>
+
+              <div class="mt-4 space-y-3">
+                <div class="grid grid-cols-2 gap-3">
+                  <div class="p-3 rounded-xl bg-[#0b1120] border border-[#1e293b]">
+                    <div class="text-[11px] text-slate-400">Daya Aktif Total</div>
+                    <div class="text-xl font-bold font-mono text-white tabular-nums mt-0.5"><span id="ov-pln-kw">145.0</span> <span class="text-xs text-slate-400">kW</span></div>
+                  </div>
+                  <div class="p-3 rounded-xl bg-[#0b1120] border border-[#1e293b]">
+                    <div class="text-[11px] text-slate-400">Frekuensi Grid</div>
+                    <div class="text-xl font-bold font-mono text-white tabular-nums mt-0.5"><span id="ov-pln-hz">50.0</span> <span class="text-xs text-slate-400">Hz</span></div>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-3 gap-2 text-center p-2.5 rounded-xl bg-[#0b1120] border border-[#1e293b]">
+                  <div>
+                    <div class="text-[10px] text-slate-400">Tegangan L-L</div>
+                    <div id="ov-pln-v" class="text-xs font-bold font-mono text-slate-200 tabular-nums mt-0.5">400.2 V</div>
+                  </div>
+                  <div>
+                    <div class="text-[10px] text-slate-400">Arus (A)</div>
+                    <div id="ov-pln-i" class="text-xs font-bold font-mono text-slate-200 tabular-nums mt-0.5">218.5 A</div>
+                  </div>
+                  <div>
+                    <div class="text-[10px] text-slate-400">Power Factor</div>
+                    <div id="ov-pln-pf" class="text-xs font-bold font-mono text-slate-200 tabular-nums mt-0.5">0.96</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- KARTU OVERVIEW GENSET 1 -->
+            <div id="card-ov-g1" class="bg-[#111827] border border-[#1e293b] rounded-2xl p-5 opacity-65 transition-all">
+              <div class="flex items-center justify-between gap-2 pb-3 border-b border-[#1e293b]">
+                <div class="flex items-center gap-2.5">
+                  <div id="icon-ov-g1" class="w-9 h-9 rounded-xl bg-slate-800 text-slate-500 flex items-center justify-center">
+                    <i class="fa-solid fa-bolt"></i>
+                  </div>
+                  <div>
+                    <h4 class="text-sm font-bold text-white">Genset 1 (DSE8610 #1)</h4>
+                    <p class="text-[11px] text-slate-400">Unit Pembangkit #1</p>
+                  </div>
+                </div>
+                <span id="badge-ov-g1" class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-800 text-slate-400 border border-slate-700">
+                  TIDAK TERHUBUNG
+                </span>
+              </div>
+
+              <div class="mt-4 space-y-3">
+                <div class="grid grid-cols-2 gap-3">
+                  <div class="p-3 rounded-xl bg-[#0b1120] border border-[#1e293b]">
+                    <div class="text-[11px] text-slate-400">Daya Aktif (kW)</div>
+                    <div class="text-xl font-bold font-mono text-white tabular-nums mt-0.5"><span id="ov-g1-kw">--</span> <span class="text-xs text-slate-400">kW</span></div>
+                  </div>
+                  <div class="p-3 rounded-xl bg-[#0b1120] border border-[#1e293b]">
+                    <div class="text-[11px] text-slate-400">Frekuensi / RPM</div>
+                    <div class="text-xl font-bold font-mono text-white tabular-nums mt-0.5"><span id="ov-g1-hz">--</span> <span class="text-xs text-slate-400">Hz</span></div>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-3 gap-2 text-center p-2.5 rounded-xl bg-[#0b1120] border border-[#1e293b]">
+                  <div>
+                    <div class="text-[10px] text-slate-400">Tegangan (V)</div>
+                    <div id="ov-g1-v" class="text-xs font-bold font-mono text-slate-300 tabular-nums mt-0.5">--</div>
+                  </div>
+                  <div>
+                    <div class="text-[10px] text-slate-400">Arus (A)</div>
+                    <div id="ov-g1-i" class="text-xs font-bold font-mono text-slate-300 tabular-nums mt-0.5">--</div>
+                  </div>
+                  <div>
+                    <div class="text-[10px] text-slate-400">Power Factor</div>
+                    <div id="ov-g1-pf" class="text-xs font-bold font-mono text-slate-300 tabular-nums mt-0.5">--</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- KARTU OVERVIEW GENSET 2 -->
+            <div id="card-ov-g2" class="bg-[#111827] border border-[#1e293b] rounded-2xl p-5 opacity-65 transition-all">
+              <div class="flex items-center justify-between gap-2 pb-3 border-b border-[#1e293b]">
+                <div class="flex items-center gap-2.5">
+                  <div id="icon-ov-g2" class="w-9 h-9 rounded-xl bg-slate-800 text-slate-500 flex items-center justify-center">
+                    <i class="fa-solid fa-bolt"></i>
+                  </div>
+                  <div>
+                    <h4 class="text-sm font-bold text-white">Genset 2 (DSE8610 #2)</h4>
+                    <p class="text-[11px] text-slate-400">Unit Pembangkit #2</p>
+                  </div>
+                </div>
+                <span id="badge-ov-g2" class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-800 text-slate-400 border border-slate-700">
+                  TIDAK TERHUBUNG
+                </span>
+              </div>
+
+              <div class="mt-4 space-y-3">
+                <div class="grid grid-cols-2 gap-3">
+                  <div class="p-3 rounded-xl bg-[#0b1120] border border-[#1e293b]">
+                    <div class="text-[11px] text-slate-400">Daya Aktif (kW)</div>
+                    <div class="text-xl font-bold font-mono text-white tabular-nums mt-0.5"><span id="ov-g2-kw">--</span> <span class="text-xs text-slate-400">kW</span></div>
+                  </div>
+                  <div class="p-3 rounded-xl bg-[#0b1120] border border-[#1e293b]">
+                    <div class="text-[11px] text-slate-400">Frekuensi / RPM</div>
+                    <div class="text-xl font-bold font-mono text-white tabular-nums mt-0.5"><span id="ov-g2-hz">--</span> <span class="text-xs text-slate-400">Hz</span></div>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-3 gap-2 text-center p-2.5 rounded-xl bg-[#0b1120] border border-[#1e293b]">
+                  <div>
+                    <div class="text-[10px] text-slate-400">Tegangan (V)</div>
+                    <div id="ov-g2-v" class="text-xs font-bold font-mono text-slate-300 tabular-nums mt-0.5">--</div>
+                  </div>
+                  <div>
+                    <div class="text-[10px] text-slate-400">Arus (A)</div>
+                    <div id="ov-g2-i" class="text-xs font-bold font-mono text-slate-300 tabular-nums mt-0.5">--</div>
+                  </div>
+                  <div>
+                    <div class="text-[10px] text-slate-400">Power Factor</div>
+                    <div id="ov-g2-pf" class="text-xs font-bold font-mono text-slate-300 tabular-nums mt-0.5">--</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================================================================
+           TAB 2: EVENT LOG TERPISAH DSE8610 MKII (GENSET 1 & GENSET 2)
+           ================================================================== -->
+      <section id="section-eventlog" class="main-section hidden space-y-6">
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-6">
+
+          <!-- BUFFER EVENT LOG DSE8610 MKII — GENSET 1 -->
+          <div class="bg-[#111827] border border-[#1e293b] rounded-2xl p-5 flex flex-col">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#1e293b]">
+              <div>
+                <h2 class="text-sm font-bold text-white flex items-center gap-2">
+                  <span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+                  <span>Event Log Buffer DSE8610 MKII — GENSET 1</span>
+                </h2>
+                <p class="text-[11px] text-slate-400 font-mono mt-0.5">Topik: scada/dse8610/genset1/eventlog (Modbus ID: 01)</p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button type="button" onclick="pullDseEventLog('g1')"
+                  class="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold transition">
+                  <i class="fa-solid fa-rotate mr-1"></i>Tarik Log DSE #1
+                </button>
+                <button type="button" onclick="clearDseBuffer('g1')"
+                  class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold transition">
+                  Clear Buffer
+                </button>
+              </div>
+            </div>
+
+            <div class="mt-3 overflow-x-auto border border-[#1e293b] rounded-xl flex-1 max-h-[460px] overflow-y-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead class="sticky top-0 bg-[#0b1120] text-slate-400 border-b border-[#1e293b]">
+                  <tr>
+                    <th class="py-2.5 px-3 font-semibold">Event ID</th>
+                    <th class="py-2.5 px-3 font-semibold">Waktu DSE</th>
+                    <th class="py-2.5 px-3 font-semibold">Kode &amp; Deskripsi Event</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-dse-log-g1" class="divide-y divide-[#1e293b]">
+                  <!-- Diisi oleh JS -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- BUFFER EVENT LOG DSE8610 MKII — GENSET 2 -->
+          <div class="bg-[#111827] border border-[#1e293b] rounded-2xl p-5 flex flex-col">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#1e293b]">
+              <div>
+                <h2 class="text-sm font-bold text-white flex items-center gap-2">
+                  <span class="w-2.5 h-2.5 rounded-full bg-teal-400"></span>
+                  <span>Event Log Buffer DSE8610 MKII — GENSET 2</span>
+                </h2>
+                <p class="text-[11px] text-slate-400 font-mono mt-0.5">Topik: scada/dse8610/genset2/eventlog (Modbus ID: 02)</p>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button type="button" onclick="pullDseEventLog('g2')"
+                  class="px-2.5 py-1.5 rounded-lg bg-teal-600/20 hover:bg-teal-600/30 border border-teal-500/40 text-teal-300 text-[11px] font-semibold transition">
+                  <i class="fa-solid fa-rotate mr-1"></i>Tarik Log DSE #2
+                </button>
+                <button type="button" onclick="clearDseBuffer('g2')"
+                  class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold transition">
+                  Clear Buffer
+                </button>
+              </div>
+            </div>
+
+            <div class="mt-3 overflow-x-auto border border-[#1e293b] rounded-xl flex-1 max-h-[460px] overflow-y-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead class="sticky top-0 bg-[#0b1120] text-slate-400 border-b border-[#1e293b]">
+                  <tr>
+                    <th class="py-2.5 px-3 font-semibold">Event ID</th>
+                    <th class="py-2.5 px-3 font-semibold">Waktu DSE</th>
+                    <th class="py-2.5 px-3 font-semibold">Kode &amp; Deskripsi Event</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-dse-log-g2" class="divide-y divide-[#1e293b]">
+                  <!-- Diisi oleh JS -->
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+        </div>
+      </section>
+
+      <!-- ==================================================================
+           TAB 3: EKSPOR / UNDUH DATA CSV TERPISAH (PLN VS GENSET 1 & 2)
+           ================================================================== -->
+      <section id="section-export" class="main-section hidden space-y-6">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <!-- KARTU UNDUH DATA PLN -->
+          <div class="bg-[#111827] border border-[#1e293b] rounded-2xl p-6 flex flex-col justify-between">
+            <div>
+              <div class="flex items-center gap-3 mb-4">
+                <div class="w-11 h-11 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 flex items-center justify-center text-lg">
+                  <i class="fa-solid fa-plug"></i>
+                </div>
+                <div>
+                  <h3 class="text-base font-bold text-white">Laporan Telemetry PLN (PM5350)</h3>
+                  <p class="text-xs text-slate-400">Data terpisah khusus jaringan PLN Mains</p>
+                </div>
+              </div>
+
+              <div class="p-4 rounded-xl bg-[#0b1120] border border-[#1e293b] space-y-2 text-xs text-slate-300 mb-5">
+                <div class="flex justify-between">
+                  <span class="text-slate-400">Jumlah Baris Data PLN:</span>
+                  <span id="export-pln-count" class="font-mono font-bold text-cyan-400 tabular-nums">0 baris</span>
+                </div>
+                <div class="flex justify-between">
+                  <span class="text-slate-400">Parameter Tercatat:</span>
+                  <span class="font-mono text-[11px] text-slate-300">Timestamp, Status, V_LL, I_Avg, Freq, kW, PF</span>
+                </div>
+              </div>
+            </div>
+
+            <button type="button" onclick="downloadCsvData('PLN')"
+              class="w-full py-3 px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs flex items-center justify-center gap-2 transition">
+              <i class="fa-solid fa-file-arrow-down"></i>
+              <span>Unduh Data PLN (.csv)</span>
+            </button>
+          </div>
+
+          <!-- KARTU UNDUH DATA GENSET (TERPISAH G1, G2, DAN GABUNGAN) -->
+          <div class="bg-[#111827] border border-[#1e293b] rounded-2xl p-6 flex flex-col justify-between">
+            <div>
+              <div class="flex items-center gap-3 mb-4">
+                <div class="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center text-lg">
+                  <i class="fa-solid fa-bolt"></i>
+                </div>
+                <div>
+                  <h3 class="text-base font-bold text-white">Laporan Telemetry Genset (DSE8610 MKII)</h3>
+                  <p class="text-xs text-slate-400">Ekspor terpisah Genset 1, Genset 2, atau gabungan</p>
+                </div>
+              </div>
+
+              <div class="p-4 rounded-xl bg-[#0b1120] border border-[#1e293b] space-y-2 text-xs text-slate-300 mb-5">
+                <div class="flex justify-between">
+                  <span class="text-slate-400">Baris Genset 1 / Genset 2:</span>
+                  <span id="export-genset-count" class="font-mono font-bold text-emerald-400 tabular-nums">0 / 0 baris</span>
+                </div>
+                <div class="flex justify-between">
+                  <span class="text-slate-400">Parameter Tercatat:</span>
+                  <span class="font-mono text-[11px] text-slate-300">Timestamp, Unit, Mode, Status, V, I, Hz, RPM, kW, PF, Sync</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <button type="button" onclick="downloadCsvData('GENSET1')"
+                class="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition">
+                <i class="fa-solid fa-download"></i>
+                <span>Genset 1 (.csv)</span>
+              </button>
+              <button type="button" onclick="downloadCsvData('GENSET2')"
+                class="py-2.5 px-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition">
+                <i class="fa-solid fa-download"></i>
+                <span>Genset 2 (.csv)</span>
+              </button>
+              <button type="button" onclick="downloadCsvData('GENSET_ALL')"
+                class="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-emerald-500/40 text-emerald-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition">
+                <i class="fa-solid fa-layer-group"></i>
+                <span>Gabungan (.csv)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================================================================
+           TAB 4: PENGATURAN MQTT, MODBUS DSE8610 & AKUN (KHUSUS ADMIN)
+           ================================================================== -->
+      <section id="section-settings" class="main-section hidden space-y-6">
+        <!-- Layar Akses Ditolak jika dibuka oleh Anggota -->
+        <div id="settings-access-denied" class="hidden bg-[#111827] border border-red-500/30 rounded-2xl p-8 text-center max-w-lg mx-auto my-8">
+          <div class="w-14 h-14 rounded-2xl bg-red-500/15 text-red-400 flex items-center justify-center mx-auto mb-4 text-2xl">
+            <i class="fa-solid fa-lock"></i>
+          </div>
+          <h3 class="text-lg font-bold text-white">Akses Dibatasi — Khusus Administrator</h3>
+          <p class="text-xs text-slate-400 mt-2 leading-relaxed">
+            Akun Anda masuk sebagai <strong>ANGGOTA / OPERATOR</strong>. Konfigurasi Broker MQTT, Topik SCADA, Register Modbus DSE8610 MKII, dan Manajemen Pengguna hanya dapat diakses oleh <strong>ADMIN</strong>.
+          </p>
+        </div>
+
+        <!-- Konten Pengaturan (Hanya untuk Admin) -->
+        <div id="settings-admin-content" class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <!-- Form Konfigurasi MQTT & Modbus DSE8610 -->
+          <div class="lg:col-span-2 bg-[#111827] border border-[#1e293b] rounded-2xl p-6">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#1e293b] mb-5">
+              <div>
+                <h3 class="text-base font-bold text-white flex items-center gap-2">
+                  <i class="fa-solid fa-network-wired text-cyan-400"></i>
+                  <span>Konfigurasi Broker MQTT &amp; Modbus DSE8610 MKII</span>
+                </h3>
+                <p class="text-xs text-slate-400 mt-0.5">Pengaturan komunikasi gateway RS485 Modbus ke EMQX WebSocket</p>
+              </div>
+              <button type="button" onclick="connectRealMqtt()"
+                class="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold flex items-center gap-1.5 transition">
+                <i class="fa-solid fa-plug"></i>
+                <span>Hubungkan Broker</span>
+              </button>
+            </div>
+
+            <form id="mqtt-config-form" class="space-y-4">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div class="sm:col-span-2">
+                  <label class="block text-xs font-semibold text-slate-300 mb-1">Host Broker MQTT</label>
+                  <input type="text" id="cfg-broker-host" value="q6051a8b.ala.asia-southeast1.emqxsl.com"
+                    class="w-full px-3 py-2 bg-[#0b1120] border border-[#1e293b] rounded-xl text-xs font-mono text-white focus:border-cyan-500 focus:outline-none" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-300 mb-1">Port WebSocket (WSS)</label>
+                  <input type="number" id="cfg-broker-port" value="8084"
+                    class="w-full px-3 py-2 bg-[#0b1120] border border-[#1e293b] rounded-xl text-xs font-mono text-white focus:border-cyan-500 focus:outline-none" />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-300 mb-1">Username MQTT</label>
+                  <input type="text" id="cfg-mqtt-user" placeholder="Opsional"
+                    class="w-full px-3 py-2 bg-[#0b1120] border border-[#1e293b] rounded-xl text-xs font-mono text-white focus:border-cyan-500 focus:outline-none" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-300 mb-1">Password MQTT</label>
+                  <input type="password" id="cfg-mqtt-pass" placeholder="Opsional"
+                    class="w-full px-3 py-2 bg-[#0b1120] border border-[#1e293b] rounded-xl text-xs font-mono text-white focus:border-cyan-500 focus:outline-none" />
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-[11px] font-semibold text-slate-300 mb-1">Slave ID G1</label>
+                    <input type="number" id="cfg-slave-g1" value="1" min="1" max="247"
+                      class="w-full px-2.5 py-2 bg-[#0b1120] border border-[#1e293b] rounded-xl text-xs font-mono text-emerald-400" />
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-semibold text-slate-300 mb-1">Slave ID G2</label>
+                    <input type="number" id="cfg-slave-g2" value="2" min="1" max="247"
+                      class="w-full px-2.5 py-2 bg-[#0b1120] border border-[#1e293b] rounded-xl text-xs font-mono text-emerald-400" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="pt-3 border-t border-[#1e293b]">
+                <h4 class="text-xs font-bold text-slate-300 mb-3">Topik Telemetry &amp; Event Log Terpisah</h4>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-[11px] text-slate-400 mb-1">Topik Telemetry PLN (PM5350)</label>
+                    <input type="text" id="cfg-topic-pln" value="scada/pln/telemetry"
+                      class="w-full px-3 py-2 bg-[#0b1120] border border-[#1e293b] rounded-xl text-xs font-mono text-cyan-300" />
+                  </div>
+                  <div>
+                    <label class="block text-[11px] text-slate-400 mb-1">Topik Telemetry Genset 1</label>
+                    <input type="text" id="cfg-topic-g1" value="scada/dse8610/genset1/telemetry"
+                      class="w-full px-3 py-2 bg-[#0b1120] border border-[#1e293b] rounded-xl text-xs font-mono text-emerald-300" />
+                  </div>
+                  <div>
+                    <label class="block text-[11px] text-slate-400 mb-1">Topik Event Log DSE8610 #1</label>
+                    <input type="text" id="cfg-topic-g1-log" value="scada/dse8610/genset1/eventlog"
+                      class="w-full px-3 py-2 bg-[#0b1120] border border-[#1e293b] rounded-xl text-xs font-mono text-emerald-300" />
+                  </div>
+                  <div>
+                    <label class="block text-[11px] text-slate-400 mb-1">Topik Telemetry Genset 2</label>
+                    <input type="text" id="cfg-topic-g2" value="scada/dse8610/genset2/telemetry"
+                      class="w-full px-3 py-2 bg-[#0b1120] border border-[#1e293b] rounded-xl text-xs font-mono text-teal-300" />
+                  </div>
+                  <div class="sm:col-span-2">
+                    <label class="block text-[11px] text-slate-400 mb-1">Topik Event Log DSE8610 #2</label>
+                    <input type="text" id="cfg-topic-g2-log" value="scada/dse8610/genset2/eventlog"
+                      class="w-full px-3 py-2 bg-[#0b1120] border border-[#1e293b] rounded-xl text-xs font-mono text-teal-300" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="flex justify-end pt-2">
+                <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">
+                  Simpan Pengaturan Sistem
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Manajemen Akun Pengguna Terdaftar -->
+          <div class="bg-[#111827] border border-[#1e293b] rounded-2xl p-6 flex flex-col justify-between">
+            <div>
+              <h3 class="text-base font-bold text-white flex items-center gap-2 pb-4 border-b border-[#1e293b] mb-4">
+                <i class="fa-solid fa-users-gear text-amber-400"></i>
+                <span>Manajemen Akun Anggota</span>
+              </h3>
+              <div id="registered-users-list" class="space-y-2.5 max-h-[360px] overflow-y-auto pr-1">
+                <!-- Diisi oleh JS -->
+              </div>
+            </div>
+            <p class="text-[11px] text-slate-400 mt-4 pt-3 border-t border-[#1e293b]">
+              Seluruh anggota yang mendaftar melalui form pendaftaran awal otomatis terdaftar di sini dengan role <strong>ANGGOTA</strong>.
+            </p>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- FOOTER -->
+    <footer class="border-t border-[#1e293b] bg-[#111827] py-3.5 px-4 text-center text-xs text-slate-400">
+      © 2026 SCADA Power Monitoring &amp; Synchronizing System • 1x PLN PM5350 &amp; 2x Deep Sea DSE8610 MKII
+    </footer>
+  </div>
+
+  <!-- TOAST CONTAINER -->
+  <div id="toast-box" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-xs"></div>
+
+  <!-- ========================================================================
+       JAVASCRIPT LOGIC (DSE8610 MKII STATE MACHINE, SYNCHRON, RBAC & LOGS)
+       ======================================================================== -->
+  <script>
+    /* ========================================================================
+       1. PENYIMPANAN AKUN & AUTENTIKASI (RBAC)
+       ======================================================================== */
+    const STORAGE_USERS_KEY = 'scada_dse_users_v1';
+    const STORAGE_SESSION_KEY = 'scada_dse_session_v1';
+    const STORAGE_CFG_KEY = 'scada_dse_cfg_v1';
+
+    const DEFAULT_USERS = [
+      { username: 'admin', password: 'admin123', fullName: 'Administrator Plant', role: 'ADMIN' },
+      { username: 'operator', password: 'user123', fullName: 'Operator Shift 1', role: 'ANGGOTA' }
+    ];
+
+    let activeUser = null;
+
+    function getUsers() {
+      try {
+        const raw = localStorage.getItem(STORAGE_USERS_KEY);
+        if (!raw) {
+          localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(DEFAULT_USERS));
+          return [...DEFAULT_USERS];
+        }
+        return JSON.parse(raw);
+      } catch (e) {
+        return [...DEFAULT_USERS];
+      }
+    }
+
+    function saveUsers(list) {
+      try {
+        localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(list));
+      } catch (e) {}
+    }
+
+    function switchAuthTab(tab) {
+      const loginForm = document.getElementById('form-login');
+      const regForm = document.getElementById('form-register');
+      const btnLogin = document.getElementById('tab-btn-login');
+      const btnReg = document.getElementById('tab-btn-register');
+
+      document.getElementById('login-msg').classList.add('hidden');
+      document.getElementById('reg-msg').classList.add('hidden');
+
+      if (tab === 'login') {
+        loginForm.classList.remove('hidden');
+        regForm.classList.add('hidden');
+        btnLogin.className = 'py-2 text-xs font-semibold rounded-lg bg-cyan-600 text-white transition';
+        btnReg.className = 'py-2 text-xs font-semibold rounded-lg text-slate-400 hover:text-white transition';
+      } else {
+        loginForm.classList.add('hidden');
+        regForm.classList.remove('hidden');
+        btnReg.className = 'py-2 text-xs font-semibold rounded-lg bg-emerald-600 text-white transition';
+        btnLogin.className = 'py-2 text-xs font-semibold rounded-lg text-slate-400 hover:text-white transition';
+      }
+    }
+
+    function fillDemoLogin(u, p) {
+      switchAuthTab('login');
+      document.getElementById('login-user').value = u;
+      document.getElementById('login-pass').value = p;
+    }
+
+    function applyUserSession(user) {
+      activeUser = user;
+      try {
+        localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(user));
+      } catch (e) {}
+
+      document.getElementById('auth-screen').classList.add('hidden');
+      document.getElementById('dashboard-app').classList.remove('hidden');
+
+      document.getElementById('user-display-name').textContent = user.fullName || user.username;
+      const roleBadge = document.getElementById('user-role-badge');
+      const isAdmin = user.role === 'ADMIN';
+
+      roleBadge.textContent = isAdmin ? 'ADMIN' : 'ANGGOTA';
+      roleBadge.className = isAdmin
+        ? 'inline-block text-[10px] font-bold px-1.5 rounded bg-amber-500/20 text-amber-400'
+        : 'inline-block text-[10px] font-bold px-1.5 rounded bg-emerald-500/20 text-emerald-400';
+
+      // RBAC pada Tab Pengaturan MQTT & Modbus
+      const settingsIcon = document.getElementById('settings-nav-icon');
+      const settingsLockTag = document.getElementById('settings-lock-tag');
+      const settingsDenied = document.getElementById('settings-access-denied');
+      const settingsContent = document.getElementById('settings-admin-content');
+
+      if (isAdmin) {
+        settingsIcon.className = 'fa-solid fa-sliders';
+        settingsLockTag.classList.add('hidden');
+        settingsDenied.classList.add('hidden');
+        settingsContent.classList.remove('hidden');
+        renderRegisteredUsersList();
+      } else {
+        settingsIcon.className = 'fa-solid fa-lock text-red-400';
+        settingsLockTag.classList.remove('hidden');
+        settingsDenied.classList.remove('hidden');
+        settingsContent.classList.add('hidden');
+      }
+
+      switchMainTab('overview');
+    }
+
+    function handleLogout() {
+      activeUser = null;
+      try {
+        localStorage.removeItem(STORAGE_SESSION_KEY);
+      } catch (e) {}
+      document.getElementById('dashboard-app').classList.add('hidden');
+      document.getElementById('auth-screen').classList.remove('hidden');
+      showToast('Anda telah keluar dari sistem SCADA.', 'info');
+    }
+
+    function renderRegisteredUsersList() {
+      const container = document.getElementById('registered-users-list');
+      const users = getUsers();
+      container.innerHTML = users.map((u) => `
+        <div class="p-3 rounded-xl bg-[#0b1120] border border-[#1e293b] flex items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-bold text-white">${u.fullName}</div>
+            <div class="text-[11px] font-mono text-slate-400">@${u.username}</div>
+          </div>
+          <span class="px-2 py-0.5 text-[10px] font-bold rounded ${u.role === 'ADMIN' ? 'bg-amber-500/20 text-amber-400' : 'bg-emerald-500/20 text-emerald-400'}">
+            ${u.role}
+          </span>
+        </div>
+      `).join('');
+    }
+
+    /* ========================================================================
+       2. STATE MODUL DSE8610 MKII (G1 & G2), PLN MAINS & SYNCHRONIZING
+       ======================================================================== */
+    const systemState = {
+      plnMainsNormal: true,
+      remoteStartActive: false,
+      pln: { connected: true, v: 400.2, i: 218.5, hz: 50.0, kw: 145.0, pf: 0.96 },
+      g1: {
+        mode: 'STOP', // 'STOP' | 'MANUAL' | 'AUTO'
+        running: false,
+        gcbClosed: false,
+        alarm: false,
+        alarmText: 'NONE',
+        v: 0, i: 0, hz: 0, rpm: 0, kw: 0, pf: 0,
+        eventSeq: 100
+      },
+      g2: {
+        mode: 'STOP', // 'STOP' | 'MANUAL' | 'AUTO'
+        running: false,
+        gcbClosed: false,
+        alarm: false,
+        alarmText: 'NONE',
+        v: 0, i: 0, hz: 0, rpm: 0, kw: 0, pf: 0,
+        eventSeq: 200
+      },
+      sync: {
+        active: false,
+        synchronizing: false,
+        angle: 135,
+        deltaV: 0,
+        deltaF: 0
+      }
+    };
+
+    // Buffer Event Log Terpisah DSE8610 MKII per Unit
+    const dseEventBuffers = {
+      g1: [],
+      g2: []
+    };
+
+    // Riwayat Telemetry untuk Ekspor CSV Terpisah
+    const telemetryHistory = {
+      pln: [],
+      g1: [],
+      g2: []
+    };
+
+    function recordDseEvent(unitKey, code, description, severity = 'INFO') {
+      const unitObj = systemState[unitKey];
+      unitObj.eventSeq += 1;
+      const nowStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+      dseEventBuffers[unitKey].unshift({
+        eventId: `#${unitObj.eventSeq}`,
+        time: nowStr,
+        code,
+        description,
+        severity // 'INFO' | 'SYNC' | 'WARNING' | 'ALARM'
+      });
+
+      if (dseEventBuffers[unitKey].length > 150) dseEventBuffers[unitKey].pop();
+      renderDseEventTables();
+    }
+
+    function renderDseEventTables() {
+      ['g1', 'g2'].forEach((u) => {
+        const tbody = document.getElementById(`tbody-dse-log-${u}`);
+        const list = dseEventBuffers[u];
+        if (list.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="3" class="py-6 px-3 text-center text-slate-500">Buffer Event Log DSE8610 kosong.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = list.map((item) => {
+          let badgeColor = 'bg-slate-800 text-slate-300';
+          if (item.severity === 'SYNC') badgeColor = 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+          else if (item.severity === 'WARNING') badgeColor = 'bg-amber-500/20 text-amber-300 border border-amber-500/30';
+          else if (item.severity === 'ALARM') badgeColor = 'bg-red-500/20 text-red-400 border border-red-500/30';
+
+          return `
+            <tr class="hover:bg-slate-800/40 transition">
+              <td class="py-2 px-3 font-mono text-slate-400 tabular-nums whitespace-nowrap">${item.eventId}</td>
+              <td class="py-2 px-3 font-mono text-slate-300 tabular-nums whitespace-nowrap">${item.time}</td>
+              <td class="py-2 px-3">
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold mr-1.5 ${badgeColor}">${item.code}</span>
+                <span class="text-slate-200">${item.description}</span>
+              </td>
+            </tr>
+          `;
+        }).join('');
+      });
+
+      document.getElementById('event-total-badge').textContent = dseEventBuffers.g1.length + dseEventBuffers.g2.length;
+    }
+
+    function pullDseEventLog(unitKey) {
+      const label = unitKey === 'g1' ? 'DSE8610 MKII #1 (Genset 1)' : 'DSE8610 MKII #2 (Genset 2)';
+      recordDseEvent(unitKey, 'DSE-POLL', `Pembacaan manual buffer event log dari modul ${label}`, 'INFO');
+      showToast(`Log terbaru ditarik dari ${label}.`, 'success');
+    }
+
+    function clearDseBuffer(unitKey) {
+      dseEventBuffers[unitKey].length = 0;
+      renderDseEventTables();
+      showToast(`Buffer Event Log ${unitKey.toUpperCase()} dibersihkan.`, 'info');
+    }
+
+    /* ========================================================================
+       3. LOGIKA TOMBOL MODUL DSE8610 MKII & INTERLOCK PLN / SYNCHRON
+       ======================================================================== */
+    function dseCommand(unitKey, cmd) {
+      const unit = systemState[unitKey];
+      const otherKey = unitKey === 'g1' ? 'g2' : 'g1';
+      const otherUnit = systemState[otherKey];
+      const unitName = unitKey === 'g1' ? 'Genset 1' : 'Genset 2';
+      const gcbLabel = unitKey === 'g1' ? 'GCB 1' : 'GCB 2';
+
+      if (cmd === 'STOP') {
+        unit.mode = 'STOP';
+        unit.running = false;
+        unit.gcbClosed = false;
+        unit.alarm = false;
+        unit.alarmText = 'NONE';
+        recordDseEvent(unitKey, 'DSE-EVT 01', `Tombol STOP/RESET ditekan — ${gcbLabel} Opened, Engine Stop & Alarm Reset`, 'INFO');
+        showToast(`${unitName}: Mode STOP / RESET aktif.`, 'info');
+      } else if (cmd === 'MANUAL') {
+        unit.mode = 'MANUAL';
+        recordDseEvent(unitKey, 'DSE-EVT 02', `Mode operasi diubah ke MANUAL oleh operator`, 'INFO');
+        showToast(`${unitName}: Mode MANUAL aktif (Gunakan START & GCB ON/OFF).`, 'info');
+      } else if (cmd === 'AUTO') {
+        unit.mode = 'AUTO';
+        recordDseEvent(unitKey, 'DSE-EVT 03', `Mode operasi diubah ke AUTO (Menunggu AMF / Remote Start)`, 'INFO');
+        showToast(`${unitName}: Mode AUTO aktif.`, 'success');
+        evaluateAutoLogic();
+      } else if (cmd === 'START') {
+        if (unit.mode !== 'MANUAL') {
+          showToast(`Pindahkan ${unitName} ke mode MANUAL terlebih dahulu untuk menekan START.`, 'warning');
+          return;
+        }
+        if (unit.alarm) {
+          showToast(`Tidak dapat START: ${unitName} dalam status ALARM. Tekan STOP/RESET dahulu.`, 'error');
+          return;
+        }
+        if (!unit.running) {
+          unit.running = true;
+          recordDseEvent(unitKey, 'DSE-EVT 04', `Manual Crank & Engine Started — Tegangan & Frekuensi Nominal`, 'INFO');
+          showToast(`${unitName}: Mesin menyala (Running).`, 'success');
+        }
+      } else if (cmd === 'TOGGLE_GCB') {
+        if (unit.mode !== 'MANUAL') {
+          showToast(`Pindahkan ${unitName} ke mode MANUAL untuk mengoperasikan ${gcbLabel} secara manual.`, 'warning');
+          return;
+        }
+        if (!unit.running) {
+          showToast(`Mesin ${unitName} belum menyala. Tekan START (I) terlebih dahulu.`, 'warning');
+          return;
+        }
+        if (systemState.plnMainsNormal) {
+          showToast(`INTERLOCK AKTIF: MCB PLN sedang menutup busbar. Matikan/buka PLN terlebih dahulu sebelum menutup ${gcbLabel}.`, 'error');
+          recordDseEvent(unitKey, 'DSE-BLK 07', `Penutupan ${gcbLabel} ditolak oleh Interlock Busbar (PLN masih aktif)`, 'WARNING');
+          return;
+        }
+
+        if (!unit.gcbClosed) {
+          // Jika unit genset lain sudah menyuplai busbar -> jalankan proses Synchronizing!
+          if (otherUnit.gcbClosed) {
+            recordDseEvent(unitKey, 'DSE-EVT 08', `Memulai proses Synchronizing fasa dengan ${otherKey === 'g1' ? 'Genset 1' : 'Genset 2'}...`, 'SYNC');
+            runSynchronizingSequence(unitKey);
+          } else {
+            unit.gcbClosed = true;
+            recordDseEvent(unitKey, 'DSE-EVT 09', `Dead Bus Close — ${gcbLabel} Closed ke Main Busbar`, 'INFO');
+            showToast(`${gcbLabel} tertutup menyuplai Main Busbar.`, 'success');
+          }
+        } else {
+          unit.gcbClosed = false;
+          recordDseEvent(unitKey, 'DSE-EVT 10', `${gcbLabel} Opened oleh operator`, 'INFO');
+          showToast(`${gcbLabel} dibuka.`, 'info');
+        }
+      } else if (cmd === 'MUTE') {
+        // Uji lampu LED sekilas
+        ['stop', 'manual', 'auto', 'avail', 'gcb', 'alarm'].forEach((l) => {
+          const el = document.getElementById(`led-${unitKey}-${l}`);
+          if (el) el.classList.add('amber-on');
+        });
+        recordDseEvent(unitKey, 'DSE-TST 12', `Tombol MUTE / LAMP TEST ditekan`, 'INFO');
+        showToast(`${unitName}: Buzzer dibisukan & Lamp Test aktif.`, 'info');
+        setTimeout(() => {
+          ['stop', 'manual', 'auto', 'avail', 'gcb', 'alarm'].forEach((l) => {
+            const el = document.getElementById(`led-${unitKey}-${l}`);
+            if (el) el.classList.remove('amber-on');
+          });
+          updateSimulationStep();
+        }, 700);
+      }
+
+      updateSimulationStep();
+    }
+
+    function runSynchronizingSequence(incomingUnitKey) {
+      systemState.sync.synchronizing = true;
+      systemState.sync.angle = 130;
+      showToast(`Proses Synchronizing ${incomingUnitKey === 'g1' ? 'Genset 1' : 'Genset 2'} dimulai...`, 'info');
+
+      let stepCount = 0;
+      const timer = setInterval(() => {
+        stepCount++;
+        systemState.sync.angle = Math.max(0, Math.round(130 * Math.pow(0.65, stepCount)));
+        updateSimulationStep();
+
+        if (stepCount >= 5) {
+          clearInterval(timer);
+          systemState.sync.synchronizing = false;
+          systemState.sync.angle = 0;
+          systemState[incomingUnitKey].gcbClosed = true;
+          const gcbName = incomingUnitKey === 'g1' ? 'GCB 1' : 'GCB 2';
+          recordDseEvent(incomingUnitKey, 'DSE-EVT 09', `Sync Check OK (0° Phase Lock) — ${gcbName} Closed & Load Sharing Aktif`, 'SYNC');
+          showToast(`Synchron Berhasil! ${gcbName} tertutup paralel.`, 'success');
+          updateSimulationStep();
+        }
+      }, 320);
+    }
+
+    function togglePlnMains() {
+      systemState.plnMainsNormal = !systemState.plnMainsNormal;
+      const btn = document.getElementById('btn-sim-pln');
+      const lbl = document.getElementById('lbl-sim-pln');
+
+      if (systemState.plnMainsNormal) {
+        btn.className = 'px-3.5 py-2 rounded-xl text-xs font-bold border transition flex items-center gap-2 bg-cyan-500/15 border-cyan-500 text-cyan-300';
+        lbl.textContent = 'PLN MAINS: NORMAL (CLOSED)';
+        // Interlock: Buka GCB Genset saat PLN kembali normal
+        if (systemState.g1.gcbClosed) {
+          systemState.g1.gcbClosed = false;
+          recordDseEvent('g1', 'DSE-EVT 11', 'PLN Mains Kembali Normal — GCB 1 Opened (Interlock Transfer)', 'INFO');
+        }
+        if (systemState.g2.gcbClosed) {
+          systemState.g2.gcbClosed = false;
+          recordDseEvent('g2', 'DSE-EVT 11', 'PLN Mains Kembali Normal — GCB 2 Opened (Interlock Transfer)', 'INFO');
+        }
+        showToast('Suplai PLN Mains kembali normal.', 'success');
+      } else {
+        btn.className = 'px-3.5 py-2 rounded-xl text-xs font-bold border transition flex items-center gap-2 bg-red-500/15 border-red-500 text-red-300';
+        lbl.textContent = 'PLN MAINS: PADAM / OPEN';
+        showToast('Simulasi PLN Mains PADAM! Unit AUTO akan mengambil alih beban.', 'warning');
+      }
+
+      evaluateAutoLogic();
+      updateSimulationStep();
+    }
+
+    function toggleRemoteStart() {
+      systemState.remoteStartActive = !systemState.remoteStartActive;
+      const btn = document.getElementById('btn-sim-remote');
+      const lbl = document.getElementById('lbl-sim-remote');
+
+      if (systemState.remoteStartActive) {
+        btn.className = 'px-3.5 py-2 rounded-xl text-xs font-bold border transition flex items-center gap-2 bg-emerald-500/20 border-emerald-500 text-emerald-300';
+        lbl.textContent = 'REMOTE START / LOAD DEMAND: ON';
+        showToast('Sinyal Remote Start / Load Demand diaktifkan.', 'info');
+      } else {
+        btn.className = 'px-3.5 py-2 rounded-xl text-xs font-bold border transition flex items-center gap-2 bg-[#0b1120] border-[#1e293b] text-slate-300 hover:border-emerald-500/50';
+        lbl.textContent = 'REMOTE START / LOAD DEMAND: OFF';
+        showToast('Sinyal Remote Start dimatikan.', 'info');
+      }
+
+      evaluateAutoLogic();
+      updateSimulationStep();
+    }
+
+    function evaluateAutoLogic() {
+      // Kondisi genset AUTO perlu menyala: PLN padam ATAU Remote Start aktif (dengan PLN dibuka)
+      const shouldRunAuto = !systemState.plnMainsNormal || systemState.remoteStartActive;
+
+      if (shouldRunAuto && systemState.plnMainsNormal && systemState.remoteStartActive) {
+        // Jika Remote Start dinyalakan saat PLN masih normal, buka MCB PLN untuk simulasi Load Takeover
+        systemState.plnMainsNormal = false;
+        const btn = document.getElementById('btn-sim-pln');
+        btn.className = 'px-3.5 py-2 rounded-xl text-xs font-bold border transition flex items-center gap-2 bg-red-500/15 border-red-500 text-red-300';
+        document.getElementById('lbl-sim-pln').textContent = 'PLN MAINS: PADAM / OPEN';
+      }
+
+      ['g1', 'g2'].forEach((key) => {
+        const u = systemState[key];
+        if (u.mode === 'AUTO' && !u.alarm) {
+          if (shouldRunAuto && !u.running) {
+            u.running = true;
+            recordDseEvent(key, 'DSE-EVT 04', 'Auto Start Triggered (AMF / Load Demand) — Engine Running', 'INFO');
+          } else if (!shouldRunAuto && u.running) {
+            u.gcbClosed = false;
+            u.running = false;
+            recordDseEvent(key, 'DSE-EVT 05', 'Auto Stop & Cooling Down Selesai — Engine Standby', 'INFO');
+          }
+        }
+      });
+
+      // Penutupan GCB otomatis untuk unit AUTO yang sedang running saat PLN mati
+      if (!systemState.plnMainsNormal) {
+        const g1AutoReady = systemState.g1.mode === 'AUTO' && systemState.g1.running && !systemState.g1.alarm;
+        const g2AutoReady = systemState.g2.mode === 'AUTO' && systemState.g2.running && !systemState.g2.alarm;
+
+        if (g1AutoReady && !systemState.g1.gcbClosed) {
+          systemState.g1.gcbClosed = true;
+          recordDseEvent('g1', 'DSE-EVT 09', 'Auto Close GCB 1 ke Busbar Utama', 'INFO');
+        }
+        if (g2AutoReady && !systemState.g2.gcbClosed) {
+          if (systemState.g1.gcbClosed) {
+            runSynchronizingSequence('g2');
+          } else {
+            systemState.g2.gcbClosed = true;
+            recordDseEvent('g2', 'DSE-EVT 09', 'Auto Close GCB 2 ke Busbar Utama', 'INFO');
+          }
+        }
+      }
+    }
+
+    function simulateDseAlarm() {
+      const targetKey = systemState.g2.running ? 'g2' : 'g1';
+      const u = systemState[targetKey];
+      u.alarm = true;
+      u.alarmText = 'HIGH COOLANT TEMP';
+      u.gcbClosed = false;
+      u.running = false;
+      recordDseEvent(targetKey, 'DSE-ALM 15', 'SHUTDOWN ALARM: High Coolant Temperature (96°C) — GCB Tripped!', 'ALARM');
+      showToast(`ALARM pada ${targetKey === 'g1' ? 'Genset 1' : 'Genset 2'}: High Coolant Temp!`, 'error');
+      updateSimulationStep();
+    }
+
+    /* ========================================================================
+       4. PEMBARUAN TELEMETRI, SLD ANIMATION & OVERVIEW DINAMIS
+       ======================================================================== */
+    function jitter(val, delta) {
+      return val + (Math.random() * 2 - 1) * delta;
+    }
+
+    function updateSimulationStep() {
+      const totalPlantLoad = Number(jitter(148.0, 3.0).toFixed(1));
+      const nowStr = new Date().toLocaleString('id-ID');
+
+      // 1. Evaluasi PLN
+      systemState.pln.connected = systemState.plnMainsNormal;
+      if (systemState.pln.connected) {
+        systemState.pln.v = Number(jitter(400.2, 0.9).toFixed(1));
+        systemState.pln.hz = Number(jitter(50.0, 0.04).toFixed(2));
+        systemState.pln.kw = totalPlantLoad;
+        systemState.pln.pf = Number(jitter(0.96, 0.01).toFixed(2));
+        systemState.pln.i = Number(((systemState.pln.kw * 1000) / (1.732 * systemState.pln.v * systemState.pln.pf)).toFixed(1));
+
+        telemetryHistory.pln.push({
+          timestamp: nowStr,
+          status: 'TERHUBUNG',
+          v_ll: systemState.pln.v,
+          i_avg: systemState.pln.i,
+          freq: systemState.pln.hz,
+          kw: systemState.pln.kw,
+          pf: systemState.pln.pf
+        });
+      } else {
+        systemState.pln.v = 0;
+        systemState.pln.i = 0;
+        systemState.pln.hz = 0;
+        systemState.pln.kw = 0;
+        systemState.pln.pf = 0;
+      }
+
+      // 2. Evaluasi Beban Genset 1 & Genset 2
+      const bothClosed = systemState.g1.gcbClosed && systemState.g2.gcbClosed;
+      const share = bothClosed ? 0.5 : 1.0;
+
+      ['g1', 'g2'].forEach((key, idx) => {
+        const u = systemState[key];
+        if (u.running) {
+          u.v = Number(jitter(400.0, 0.7).toFixed(1));
+          u.hz = Number(jitter(50.0, 0.03).toFixed(2));
+          u.rpm = Math.round(u.hz * 30);
+          if (u.gcbClosed) {
+            u.kw = Number((totalPlantLoad * (idx === 0 ? share : (bothClosed ? 1 - share : 1.0))).toFixed(1));
+            u.pf = Number(jitter(0.92, 0.01).toFixed(2));
+            u.i = Number(((u.kw * 1000) / (1.732 * u.v * u.pf)).toFixed(1));
+          } else {
+            // Mesin running no-load (GCB Open)
+            u.kw = 0;
+            u.i = 0;
+            u.pf = 0;
+          }
+
+          telemetryHistory[key].push({
+            timestamp: nowStr,
+            unit: key === 'g1' ? 'GENSET 1' : 'GENSET 2',
+            mode: u.mode,
+            status_busbar: u.gcbClosed ? 'TERHUBUNG' : 'TIDAK TERHUBUNG',
+            v_ll: u.v,
+            i_avg: u.i,
+            freq: u.hz,
+            rpm: u.rpm,
+            kw: u.kw,
+            pf: u.pf,
+            sync_parallel: bothClosed ? 'YA' : 'TIDAK'
+          });
+        } else {
+          u.v = 0; u.i = 0; u.hz = 0; u.rpm = 0; u.kw = 0; u.pf = 0;
+        }
+      });
+
+      // 3. Evaluasi Status Synchron (Hanya aktif antar Genset 1 dan Genset 2)
+      systemState.sync.active = bothClosed;
+      if (bothClosed) {
+        systemState.sync.deltaV = Number(Math.abs(systemState.g1.v - systemState.g2.v).toFixed(1));
+        systemState.sync.deltaF = Number(Math.abs(systemState.g1.hz - systemState.g2.hz).toFixed(2));
+        if (!systemState.sync.synchronizing) {
+          systemState.sync.angle = Number(jitter(0, 1.5).toFixed(1));
+        }
+      }
+
+      renderDseModulePanels();
+      renderSldAndSynchroscope(totalPlantLoad);
+      renderOverviewCards();
+      updateExportCounters();
+    }
+
+    function renderDseModulePanels() {
+      ['g1', 'g2'].forEach((key, index) => {
+        const num = index + 1;
+        const u = systemState[key];
+
+        // Mode Badge
+        const modeBadge = document.getElementById(`dse${num}-mode-badge`);
+        modeBadge.textContent = `MODE: ${u.mode}`;
+        if (u.mode === 'STOP') {
+          modeBadge.className = 'px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono bg-red-500/15 text-red-400 border border-red-500/30';
+        } else if (u.mode === 'MANUAL') {
+          modeBadge.className = 'px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono bg-slate-700/60 text-slate-200 border border-slate-500/40';
+        } else {
+          modeBadge.className = 'px-2.5 py-1 rounded-lg text-[11px] font-bold font-mono bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+        }
+
+        // Layar LCD DSE8610
+        document.getElementById(`dse${num}-lcd-state`).textContent = u.mode;
+        document.getElementById(`dse${num}-lcd-line1`).textContent = u.alarm
+          ? `ALARM: ${u.alarmText}`
+          : u.gcbClosed
+            ? (systemState.sync.active ? 'GENSET PARALLEL ON LOAD' : 'GENSET SUPPLYING BUSBAR')
+            : u.running
+              ? 'ENGINE RUNNING (NO LOAD)'
+              : `GENSET ${num} STANDBY`;
+        document.getElementById(`dse${num}-lcd-line2`).textContent = `${u.rpm} RPM • ${u.v.toFixed(1)} V • ${u.hz.toFixed(1)} Hz`;
+        document.getElementById(`dse${num}-lcd-gcb`).textContent = `GCB ${num}: ${u.gcbClosed ? 'CLOSED' : 'OPEN'}`;
+        document.getElementById(`dse${num}-lcd-alarm`).textContent = `ALARM: ${u.alarm ? 'ACTIVE' : 'NONE'}`;
+
+        // LED Indikator
+        document.getElementById(`led-${key}-stop`).className = `dse-led ${u.mode === 'STOP' ? 'red-on' : ''}`;
+        document.getElementById(`led-${key}-manual`).className = `dse-led ${u.mode === 'MANUAL' ? 'amber-on' : ''}`;
+        document.getElementById(`led-${key}-auto`).className = `dse-led ${u.mode === 'AUTO' ? 'green-on' : ''}`;
+        document.getElementById(`led-${key}-avail`).className = `dse-led ${u.running ? 'green-on' : ''}`;
+        document.getElementById(`led-${key}-gcb`).className = `dse-led ${u.gcbClosed ? 'green-on' : ''}`;
+        document.getElementById(`led-${key}-alarm`).className = `dse-led ${u.alarm ? 'red-on' : ''}`;
+      });
+    }
+
+    function renderSldAndSynchroscope(totalLoadKw) {
+      const headerBadge = document.getElementById('header-bus-badge');
+      const busStatusTxt = document.getElementById('sld-busbar-status');
+
+      // 1. SLD PLN
+      const sldBoxPln = document.getElementById('sld-box-pln');
+      const sldTxtPln = document.getElementById('sld-txt-pln');
+      const lnPlnTop = document.getElementById('line-pln-top');
+      const lnPlnBot = document.getElementById('line-pln-bot');
+      const bladePln = document.getElementById('blade-pln');
+      const lblCbPln = document.getElementById('lbl-cb-pln');
+      const lblCbPlnSt = document.getElementById('lbl-cb-pln-st');
+
+      if (systemState.pln.connected) {
+        sldBoxPln.setAttribute('stroke', '#06b6d4');
+        sldTxtPln.setAttribute('fill', '#06b6d4');
+        sldTxtPln.textContent = `TERHUBUNG • ${systemState.pln.v.toFixed(0)}V • ${systemState.pln.kw.toFixed(1)} kW`;
+        lnPlnTop.setAttribute('class', 'flow-pln');
+        lnPlnBot.setAttribute('class', 'flow-pln');
+        bladePln.setAttribute('x2', '135');
+        bladePln.setAttribute('y2', '138');
+        bladePln.setAttribute('stroke', '#06b6d4');
+        lblCbPln.setAttribute('fill', '#06b6d4');
+        lblCbPlnSt.setAttribute('fill', '#06b6d4');
+        lblCbPlnSt.textContent = 'CLOSED';
+      } else {
+        sldBoxPln.setAttribute('stroke', '#334155');
+        sldTxtPln.setAttribute('fill', '#64748b');
+        sldTxtPln.textContent = 'TIDAK TERHUBUNG';
+        lnPlnTop.setAttribute('class', 'flow-dead');
+        lnPlnBot.setAttribute('class', 'flow-dead');
+        bladePln.setAttribute('x2', '119');
+        bladePln.setAttribute('y2', '140');
+        bladePln.setAttribute('stroke', '#ef4444');
+        lblCbPln.setAttribute('fill', '#94a3b8');
+        lblCbPlnSt.setAttribute('fill', '#ef4444');
+        lblCbPlnSt.textContent = 'OPEN';
+      }
+
+      // 2. SLD Genset 1 & Genset 2
+      updateGensetSld('g1', 410, systemState.g1);
+      updateGensetSld('g2', 685, systemState.g2);
+
+      // 3. Jembatan Sync Link (Khusus Genset 1 <-> Genset 2)
+      const syncBridge = document.getElementById('sld-sync-bridge');
+      const syncBridgeTxt = document.getElementById('sld-sync-bridge-txt');
+      if (systemState.sync.active || systemState.sync.synchronizing) {
+        syncBridge.setAttribute('opacity', '1');
+        syncBridge.setAttribute('class', 'sync-glow');
+        syncBridgeTxt.textContent = systemState.sync.synchronizing ? 'SYNCHRONIZING...' : 'PARALLEL IN-SYNC';
+      } else {
+        syncBridge.setAttribute('opacity', '0.3');
+        syncBridge.removeAttribute('class');
+        syncBridgeTxt.textContent = 'SYNC BUS: STANDBY';
+      }
+
+      // 4. Busbar & Beban Plant
+      const busbar = document.getElementById('sld-main-busbar');
+      const lnLoad = document.getElementById('line-load');
+      const loadBox = document.getElementById('sld-load-box');
+      const loadTxt = document.getElementById('sld-load-txt');
+
+      const anyBusLive = systemState.pln.connected || systemState.g1.gcbClosed || systemState.g2.gcbClosed;
+
+      if (systemState.pln.connected) {
+        busbar.setAttribute('stroke', '#06b6d4');
+        lnLoad.setAttribute('class', 'flow-pln');
+        loadBox.setAttribute('stroke', '#06b6d4');
+        loadTxt.textContent = `BEBAN PLANT: ${totalLoadKw.toFixed(1)} kW`;
+        busStatusTxt.textContent = `BUSBAR: ${systemState.pln.v.toFixed(1)}V / ${systemState.pln.hz.toFixed(1)}Hz (PLN MAINS)`;
+        busStatusTxt.className = 'text-xs font-mono font-semibold text-cyan-400';
+        headerBadge.textContent = 'BUSBAR: PLN MAINS AKTIF';
+        headerBadge.className = 'px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-cyan-500/15 text-cyan-400 border border-cyan-500/30';
+      } else if (systemState.g1.gcbClosed || systemState.g2.gcbClosed) {
+        busbar.setAttribute('stroke', '#10b981');
+        lnLoad.setAttribute('class', 'flow-genset');
+        loadBox.setAttribute('stroke', '#10b981');
+        loadTxt.textContent = `BEBAN PLANT: ${totalLoadKw.toFixed(1)} kW`;
+        const srcText = systemState.sync.active ? 'GENSET 1 + 2 SYNCHRON' : systemState.g1.gcbClosed ? 'GENSET 1 AKTIF' : 'GENSET 2 AKTIF';
+        busStatusTxt.textContent = `BUSBAR: 400.0V / 50.0Hz (${srcText})`;
+        busStatusTxt.className = 'text-xs font-mono font-semibold text-emerald-400';
+        headerBadge.textContent = `BUSBAR: ${srcText}`;
+        headerBadge.className = 'px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+      } else {
+        busbar.setAttribute('stroke', '#334155');
+        lnLoad.setAttribute('class', 'flow-dead');
+        loadBox.setAttribute('stroke', '#334155');
+        loadTxt.textContent = 'BEBAN PLANT: 0.0 kW (DEAD BUS)';
+        busStatusTxt.textContent = 'BUSBAR: 0.0V / 0.0Hz (TIDAK BERTEGANGAN)';
+        busStatusTxt.className = 'text-xs font-mono font-semibold text-red-400';
+        headerBadge.textContent = 'BUSBAR: DEAD BUS (OFFLINE)';
+        headerBadge.className = 'px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-red-500/15 text-red-400 border border-red-500/30';
+      }
+
+      // 5. Synchroscope Dial
+      const syncPill = document.getElementById('sync-pill-status');
+      const needleGroup = document.getElementById('sync-needle-group');
+      const needleLine = document.getElementById('sync-needle-line');
+      const needleTip = document.getElementById('sync-needle-tip');
+      const lockBanner = document.getElementById('sync-lock-banner');
+
+      if (systemState.sync.active || systemState.sync.synchronizing) {
+        syncPill.textContent = systemState.sync.synchronizing ? 'SYNCHRONIZING' : 'IN-SYNC / PARALLEL';
+        syncPill.className = 'px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
+        needleGroup.setAttribute('transform', `rotate(${systemState.sync.angle} 100 100)`);
+        needleLine.setAttribute('stroke', '#10b981');
+        needleTip.setAttribute('fill', '#10b981');
+        lockBanner.textContent = systemState.sync.synchronizing ? 'MENYAMAKAN SUDUT FASA...' : 'PHASE LOCKED (0° IN-SYNC)';
+        lockBanner.className = 'mt-1 text-xs font-mono font-bold text-emerald-400 text-center';
+
+        document.getElementById('sync-delta-v').textContent = `${systemState.sync.deltaV.toFixed(1)} V`;
+        document.getElementById('sync-delta-v').className = 'text-xs font-bold font-mono text-emerald-400 tabular-nums mt-0.5';
+        document.getElementById('sync-delta-f').textContent = `${systemState.sync.deltaF.toFixed(2)} Hz`;
+        document.getElementById('sync-delta-f').className = 'text-xs font-bold font-mono text-emerald-400 tabular-nums mt-0.5';
+        document.getElementById('sync-angle-val').textContent = `${systemState.sync.angle}°`;
+        document.getElementById('sync-angle-val').className = 'text-xs font-bold font-mono text-emerald-400 tabular-nums mt-0.5';
+      } else {
+        syncPill.textContent = 'NON-AKTIF';
+        syncPill.className = 'px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-slate-800 text-slate-400';
+        needleGroup.setAttribute('transform', 'rotate(135 100 100)');
+        needleLine.setAttribute('stroke', '#64748b');
+        needleTip.setAttribute('fill', '#64748b');
+        lockBanner.textContent = systemState.pln.connected
+          ? 'INTERLOCK: PLN AKTIF (NO SYNC)'
+          : 'STANDBY (KHUSUS GENSET 1 & 2)';
+        lockBanner.className = 'mt-1 text-xs font-mono font-semibold text-slate-500 text-center';
+
+        document.getElementById('sync-delta-v').textContent = '-- V';
+        document.getElementById('sync-delta-v').className = 'text-xs font-bold font-mono text-slate-500 tabular-nums mt-0.5';
+        document.getElementById('sync-delta-f').textContent = '-- Hz';
+        document.getElementById('sync-delta-f').className = 'text-xs font-bold font-mono text-slate-500 tabular-nums mt-0.5';
+        document.getElementById('sync-angle-val').textContent = '-- °';
+        document.getElementById('sync-angle-val').className = 'text-xs font-bold font-mono text-slate-500 tabular-nums mt-0.5';
+      }
+    }
+
+    function updateGensetSld(key, centerX, u) {
+      const box = document.getElementById(`sld-box-${key}`);
+      const txt = document.getElementById(`sld-txt-${key}`);
+      const sub = document.getElementById(`sld-sub-${key}`);
+      const lnTop = document.getElementById(`line-${key}-top`);
+      const lnBot = document.getElementById(`line-${key}-bot`);
+      const blade = document.getElementById(`blade-${key}`);
+      const lblCb = document.getElementById(`lbl-cb-${key}`);
+      const lblCbSt = document.getElementById(`lbl-cb-${key}-st`);
+
+      if (u.gcbClosed) {
+        box.setAttribute('stroke', '#10b981');
+        txt.setAttribute('fill', '#10b981');
+        txt.textContent = `TERHUBUNG • ${u.v.toFixed(0)}V • ${u.kw.toFixed(1)} kW`;
+        sub.setAttribute('fill', '#34d399');
+        sub.textContent = systemState.sync.active ? 'PARALLEL SYNCHRON' : `MODE: ${u.mode} (ON LOAD)`;
+
+        lnTop.setAttribute('class', 'flow-genset');
+        lnBot.setAttribute('class', 'flow-genset');
+        blade.setAttribute('x2', String(centerX));
+        blade.setAttribute('y2', '138');
+        blade.setAttribute('stroke', '#10b981');
+        lblCb.setAttribute('fill', '#10b981');
+        lblCbSt.setAttribute('fill', '#10b981');
+        lblCbSt.textContent = 'CLOSED';
+      } else {
+        box.setAttribute('stroke', u.running ? '#f59e0b' : '#334155');
+        txt.setAttribute('fill', u.running ? '#fbbf24' : '#64748b');
+        txt.textContent = u.running ? `RUNNING (GCB OPEN)` : 'TIDAK TERHUBUNG';
+        sub.setAttribute('fill', '#64748b');
+        sub.textContent = `MODE: ${u.mode}`;
+
+        lnTop.setAttribute('class', u.running ? 'flow-genset' : 'flow-dead');
+        lnBot.setAttribute('class', 'flow-dead');
+        blade.setAttribute('x2', String(centerX - 16));
+        blade.setAttribute('y2', '140');
+        blade.setAttribute('stroke', '#ef4444');
+        lblCb.setAttribute('fill', '#94a3b8');
+        lblCbSt.setAttribute('fill', '#ef4444');
+        lblCbSt.textContent = 'OPEN';
+      }
+    }
+
+    function renderOverviewCards() {
+      // 1. Kartu PLN
+      const cardPln = document.getElementById('card-ov-pln');
+      const iconPln = document.getElementById('icon-ov-pln');
+      const badgePln = document.getElementById('badge-ov-pln');
+
+      if (systemState.pln.connected) {
+        cardPln.className = 'bg-[#111827] border-2 border-cyan-500/40 rounded-2xl p-5 transition-all';
+        iconPln.className = 'w-9 h-9 rounded-xl bg-cyan-500/15 text-cyan-400 flex items-center justify-center';
+        badgePln.textContent = 'TERHUBUNG / AKTIF';
+        badgePln.className = 'px-2.5 py-1 rounded-full text-[10px] font-bold bg-cyan-500/15 text-cyan-400 border border-cyan-500/30';
+
+        document.getElementById('ov-pln-kw').textContent = systemState.pln.kw.toFixed(1);
+        document.getElementById('ov-pln-hz').textContent = systemState.pln.hz.toFixed(1);
+        document.getElementById('ov-pln-v').textContent = `${systemState.pln.v.toFixed(1)} V`;
+        document.getElementById('ov-pln-i').textContent = `${systemState.pln.i.toFixed(1)} A`;
+        document.getElementById('ov-pln-pf').textContent = systemState.pln.pf.toFixed(2);
+      } else {
+        cardPln.className = 'bg-[#111827] border border-[#1e293b] rounded-2xl p-5 opacity-65 transition-all';
+        iconPln.className = 'w-9 h-9 rounded-xl bg-slate-800 text-slate-500 flex items-center justify-center';
+        badgePln.textContent = 'TIDAK TERHUBUNG';
+        badgePln.className = 'px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-800 text-slate-400 border border-slate-700';
+
+        document.getElementById('ov-pln-kw').textContent = '--';
+        document.getElementById('ov-pln-hz').textContent = '--';
+        document.getElementById('ov-pln-v').textContent = '--';
+        document.getElementById('ov-pln-i').textContent = '--';
+        document.getElementById('ov-pln-pf').textContent = '--';
+      }
+
+      // 2. Kartu Genset 1 & Genset 2 (Terhubung HANYA jika GCB Closed menyuplai busbar)
+      ['g1', 'g2'].forEach((key) => {
+        const u = systemState[key];
+        const card = document.getElementById(`card-ov-${key}`);
+        const icon = document.getElementById(`icon-ov-${key}`);
+        const badge = document.getElementById(`badge-ov-${key}`);
+
+        if (u.gcbClosed) {
+          card.className = 'bg-[#111827] border-2 border-emerald-500/40 rounded-2xl p-5 transition-all';
+          icon.className = 'w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center';
+          badge.textContent = systemState.sync.active ? 'TERHUBUNG • SYNCHRON' : 'TERHUBUNG / AKTIF';
+          badge.className = 'px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+
+          document.getElementById(`ov-${key}-kw`).textContent = u.kw.toFixed(1);
+          document.getElementById(`ov-${key}-hz`).textContent = u.hz.toFixed(1);
+          document.getElementById(`ov-${key}-v`).textContent = `${u.v.toFixed(1)} V`;
+          document.getElementById(`ov-${key}-i`).textContent = `${u.i.toFixed(1)} A`;
+          document.getElementById(`ov-${key}-pf`).textContent = u.pf.toFixed(2);
+        } else {
+          card.className = 'bg-[#111827] border border-[#1e293b] rounded-2xl p-5 opacity-65 transition-all';
+          icon.className = 'w-9 h-9 rounded-xl bg-slate-800 text-slate-500 flex items-center justify-center';
+          badge.textContent = 'TIDAK TERHUBUNG';
+          badge.className = 'px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-800 text-slate-400 border border-slate-700';
+
+          document.getElementById(`ov-${key}-kw`).textContent = '--';
+          document.getElementById(`ov-${key}-hz`).textContent = '--';
+          document.getElementById(`ov-${key}-v`).textContent = '--';
+          document.getElementById(`ov-${key}-i`).textContent = '--';
+          document.getElementById(`ov-${key}-pf`).textContent = '--';
+        }
+      });
+    }
+
+    /* ========================================================================
+       5. UNDUH DATA CSV TERPISAH (PLN VS GENSET 1 & 2)
+       ======================================================================== */
+    function updateExportCounters() {
+      document.getElementById('export-pln-count').textContent = `${telemetryHistory.pln.length} baris`;
+      document.getElementById('export-genset-count').textContent = `${telemetryHistory.g1.length} / ${telemetryHistory.g2.length} baris`;
+    }
+
+    function downloadCsvData(type) {
+      let rows = [];
+      let filename = '';
+
+      if (type === 'PLN') {
+        rows = telemetryHistory.pln;
+        filename = `data_pln_pm5350_${new Date().toISOString().slice(0, 10)}.csv`;
+      } else if (type === 'GENSET1') {
+        rows = telemetryHistory.g1;
+        filename = `data_genset1_dse8610_${new Date().toISOString().slice(0, 10)}.csv`;
+      } else if (type === 'GENSET2') {
+        rows = telemetryHistory.g2;
+        filename = `data_genset2_dse8610_${new Date().toISOString().slice(0, 10)}.csv`;
+      } else if (type === 'GENSET_ALL') {
+        rows = [...telemetryHistory.g1, ...telemetryHistory.g2];
+        filename = `data_gabungan_genset_dse8610_${new Date().toISOString().slice(0, 10)}.csv`;
+      }
+
+      if (!rows || rows.length === 0) {
+        showToast(`Belum ada rekaman data ${type} untuk diunduh.`, 'warning');
+        return;
+      }
+
+      const headers = Object.keys(rows[0]);
+      const csvText = [
+        headers.join(','),
+        ...rows.map((r) => headers.map((h) => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(','))
+      ].join('\n');
+
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+
+      showToast(`Berhasil mengunduh ${filename} (${rows.length} baris).`, 'success');
+    }
+
+    /* ========================================================================
+       6. KONEKSI MQTT REAL (DARI PENGATURAN ADMIN)
+       ======================================================================== */
+    let liveMqttClient = null;
+
+    function connectRealMqtt() {
+      const host = document.getElementById('cfg-broker-host').value.trim();
+      const port = document.getElementById('cfg-broker-port').value.trim();
+      const username = document.getElementById('cfg-mqtt-user').value.trim();
+      const password = document.getElementById('cfg-mqtt-pass').value;
+
+      if (!host || !port) {
+        showToast('Host dan Port Broker MQTT wajib diisi.', 'error');
+        return;
+      }
+
+      if (liveMqttClient) {
+        try { liveMqttClient.end(true); } catch (e) {}
+      }
+
+      const url = `wss://${host}:${port}/mqtt`;
+      const dot = document.getElementById('mqtt-dot');
+      const label = document.getElementById('mqtt-status-label');
+      dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-ping';
+      label.textContent = 'MQTT: Menghubungkan...';
+
+      const opts = {
+        clientId: 'scada-dse8610-' + Math.random().toString(16).slice(2, 8),
+        clean: true,
+        connectTimeout: 8000,
+        reconnectPeriod: 4000
+      };
+      if (username) {
+        opts.username = username;
+        opts.password = password;
+      }
+
+      try {
+        liveMqttClient = mqtt.connect(url, opts);
+        liveMqttClient.on('connect', () => {
+          dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+          label.textContent = 'MQTT: Terhubung';
+          showToast('Terhubung ke Broker MQTT EMQX!', 'success');
+
+          const topics = [
+            document.getElementById('cfg-topic-pln').value.trim(),
+            document.getElementById('cfg-topic-g1').value.trim(),
+            document.getElementById('cfg-topic-g1-log').value.trim(),
+            document.getElementById('cfg-topic-g2').value.trim(),
+            document.getElementById('cfg-topic-g2-log').value.trim()
+          ].filter(Boolean);
+
+          topics.forEach((t) => liveMqttClient.subscribe(t));
+        });
+
+        liveMqttClient.on('error', (err) => {
+          dot.className = 'w-2 h-2 rounded-full bg-red-400';
+          label.textContent = 'MQTT: Error';
+          showToast(`MQTT Error: ${err.message}`, 'error');
+        });
+      } catch (e) {
+        dot.className = 'w-2 h-2 rounded-full bg-red-400';
+        label.textContent = 'MQTT: Gagal';
+        showToast(`Gagal inisialisasi MQTT: ${e.message}`, 'error');
+      }
+    }
+
+    /* ========================================================================
+       7. NAVIGASI TAB, TOAST & INISIALISASI HALAMAN
+       ======================================================================== */
+    function switchMainTab(tabName) {
+      document.querySelectorAll('.main-nav-tab').forEach((t) => {
+        const isTarget = t.getAttribute('data-tab') === tabName;
+        t.className = isTarget
+          ? 'main-nav-tab active flex items-center gap-2 px-4 py-3 text-xs font-semibold border-b-2 border-cyan-400 text-cyan-400 whitespace-nowrap transition'
+          : 'main-nav-tab flex items-center gap-2 px-4 py-3 text-xs font-semibold border-b-2 border-transparent text-slate-400 hover:text-white whitespace-nowrap transition';
+      });
+
+      document.querySelectorAll('.main-section').forEach((sec) => {
+        sec.classList.add('hidden');
+      });
+      document.getElementById(`section-${tabName}`).classList.remove('hidden');
+    }
+
+    function showToast(msg, type = 'info') {
+      const box = document.getElementById('toast-box');
+      const el = document.createElement('div');
+      const colors = {
+        success: 'border-emerald-500 text-emerald-300',
+        warning: 'border-amber-500 text-amber-300',
+        error: 'border-red-500 text-red-300',
+        info: 'border-cyan-500 text-cyan-300'
+      };
+      el.className = `px-3.5 py-2.5 rounded-xl bg-[#111827] border ${colors[type] || colors.info} shadow-xl text-xs font-medium`;
+      el.textContent = msg;
+      box.appendChild(el);
+      setTimeout(() => el.remove(), 3400);
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      getUsers();
+
+      // Form Login
+      document.getElementById('form-login').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const u = document.getElementById('login-user').value.trim();
+        const p = document.getElementById('login-pass').value;
+        const msg = document.getElementById('login-msg');
+
+        const users = getUsers();
+        const found = users.find((item) => item.username.toLowerCase() === u.toLowerCase() && item.password === p);
+        if (!found) {
+          msg.textContent = 'Username atau password salah. Silakan periksa kembali.';
+          msg.classList.remove('hidden');
+          return;
+        }
+        msg.classList.add('hidden');
+        applyUserSession(found);
+        showToast(`Selamat datang, ${found.fullName} (${found.role})`, 'success');
+      });
+
+      // Form Pendaftaran Anggota Baru
+      document.getElementById('form-register').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const fullName = document.getElementById('reg-fullname').value.trim();
+        const username = document.getElementById('reg-user').value.trim();
+        const password = document.getElementById('reg-pass').value;
+        const msg = document.getElementById('reg-msg');
+
+        if (/\s/.test(username)) {
+          msg.textContent = 'Username tidak boleh mengandung spasi.';
+          msg.className = 'text-xs p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400';
+          msg.classList.remove('hidden');
+          return;
+        }
+
+        const users = getUsers();
+        if (users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+          msg.textContent = 'Username sudah terdaftar. Gunakan username lain.';
+          msg.className = 'text-xs p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400';
+          msg.classList.remove('hidden');
+          return;
+        }
+
+        users.push({ username, password, fullName, role: 'ANGGOTA' });
+        saveUsers(users);
+
+        msg.textContent = `Pendaftaran berhasil! Silakan masuk dengan username "${username}".`;
+        msg.className = 'text-xs p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400';
+        msg.classList.remove('hidden');
+
+        document.getElementById('form-register').reset();
+        setTimeout(() => {
+          switchAuthTab('login');
+          document.getElementById('login-user').value = username;
+          document.getElementById('login-pass').value = password;
+        }, 1200);
+      });
+
+      // Form Simpan Pengaturan MQTT & Modbus (Admin)
+      document.getElementById('mqtt-config-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (!activeUser || activeUser.role !== 'ADMIN') return;
+        const cfg = {
+          host: document.getElementById('cfg-broker-host').value,
+          port: document.getElementById('cfg-broker-port').value,
+          slaveG1: document.getElementById('cfg-slave-g1').value,
+          slaveG2: document.getElementById('cfg-slave-g2').value,
+          topicPln: document.getElementById('cfg-topic-pln').value,
+          topicG1: document.getElementById('cfg-topic-g1').value,
+          topicG1Log: document.getElementById('cfg-topic-g1-log').value,
+          topicG2: document.getElementById('cfg-topic-g2').value,
+          topicG2Log: document.getElementById('cfg-topic-g2-log').value
+        };
+        try { localStorage.setItem(STORAGE_CFG_KEY, JSON.stringify(cfg)); } catch (err) {}
+        showToast('Konfigurasi MQTT & Modbus DSE8610 MKII berhasil disimpan.', 'success');
+      });
+
+      // Jam Realtime
+      setInterval(() => {
+        const now = new Date();
+        document.getElementById('live-clock').textContent = now.toLocaleTimeString('id-ID', {
+          hour: '2-digit', minute: '2-digit', second: '2-digit'
+        }) + ' WIB';
+      }, 1000);
+
+      // Inisialisasi Buffer Event Log Awal per Unit DSE8610 MKII
+      recordDseEvent('g1', 'DSE-INIT 00', 'Komunikasi RS485 Modbus RTU (ID: 01) DSE8610 MKII #1 Terhubung', 'INFO');
+      recordDseEvent('g2', 'DSE-INIT 00', 'Komunikasi RS485 Modbus RTU (ID: 02) DSE8610 MKII #2 Terhubung', 'INFO');
+
+      updateSimulationStep();
+      setInterval(updateSimulationStep, 2000);
+
+      // Cek sesi tersimpan
+      try {
+        const savedSession = localStorage.getItem(STORAGE_SESSION_KEY);
+        if (savedSession) {
+          applyUserSession(JSON.parse(savedSession));
+        }
+      } catch (e) {}
+    });
+  </script>
+</body>
+</html>
